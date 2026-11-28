@@ -79,14 +79,23 @@ class DocumentEmailNotifier
         });
     }
 
-    /** External document released at the counter: the applicant. */
-    public function documentReleased(Document $document): void
+    /**
+     * External document released at the counter: the applicant. $automatic: nobody released it within the set working
+     * days, so the system did; the applicant may not have claimed it yet and is told where to.
+     */
+    public function documentReleased(Document $document, bool $automatic = false): void
     {
-        $this->afterCommit(function () use ($document) {
-            $this->toApplicant($document, self::RELEASED, 'released', 'Document Released', [
-                "Your document {$this->applicantRef($document)} has been released.",
-                'Thank you for transacting with the City Government of Mati.',
-            ]);
+        $this->afterCommit(function () use ($document, $automatic) {
+            $this->toApplicant($document, self::RELEASED, 'released', 'Document Released', $automatic
+                ? [
+                    "Your document {$this->applicantRef($document)} was approved and has been marked as released.",
+                    'If you have not claimed it yet, you can get it at ' . self::CITY_HALL . '.',
+                    'Thank you for transacting with the City Government of Mati.',
+                ]
+                : [
+                    "Your document {$this->applicantRef($document)} has been released.",
+                    'Thank you for transacting with the City Government of Mati.',
+                ]);
         });
     }
 

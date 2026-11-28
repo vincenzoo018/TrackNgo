@@ -16,7 +16,8 @@ class UserService implements UserServiceInterface
     public function __construct(
         protected AuditTrailServiceInterface $auditTrailService,
         protected DocumentPinService $documentPins,
-        protected AccountGuard $accounts
+        protected AccountGuard $accounts,
+        protected ContactVerificationService $verifications
     ) {}
 
     public function getUserIndexPayload(User $actor): array
@@ -24,9 +25,9 @@ class UserService implements UserServiceInterface
         $authRole = strtolower($actor->role->role_name ?? '');
         $userRole = $authRole === 'hr' ? 'hr' : 'admin';
 
-        // HR does not manage Administrator accounts, so it neither sees them here nor can give the Admin role
-        $users = User::with(['department', 'role'])
-            ->when($userRole === 'hr', fn ($q) => $q->whereDoesntHave('role', fn ($r) => $r->where('role_name', 'Admin')))
+        // HR does not manage HR or Administrator accounts (only their own record), so it neither sees them here nor
+        // can give those roles
+        $users = AccountGuard::limitToManageable(User::with(['department', 'role']), $actor)
             ->orderBy('id', 'asc')
             ->get();
 
@@ -52,6 +53,8 @@ class UserService implements UserServiceInterface
     public function createUser(array $data, User $actor, ?string $ipAddress = null): User
     {
         $this->accounts->ensureRoleAssignable($actor, $data['role_id'] ?? null);
+        // The mobile number and email were proven real with a code
+        $this->verifications->ensureVerified($actor, $data);
         $pin = $data['document_pin'] ?? null;
         unset($data['document_pin']);
         $data['password'] = Hash::make($data['password']);
@@ -62,6 +65,7 @@ class UserService implements UserServiceInterface
             if ($pin) {
                 $this->documentPins->setByStaff($user, $pin, $actor, $ipAddress);
             }
+            $this->verifications->consume($actor, $data);
 
             return $user;
         });
@@ -89,6 +93,8 @@ class UserService implements UserServiceInterface
             'department_id' => $data['department_id'] ?? null,
             'is_active'     => $data['is_active'] ?? null,
         ]);
+        // A changed mobile number or email was proven real with a code
+        $this->verifications->ensureVerified($actor, $data, $user);
 
         $updateData = [
             'first_name'    => $data['first_name'],
@@ -114,6 +120,7 @@ class UserService implements UserServiceInterface
             $this->documentPins->setByStaff($user, $data['document_pin'], $actor, $ipAddress);
         }
         $user->update($updateData);
+        $this->verifications->consume($actor, $data);
 
         $this->auditTrailService->logUserAction(
             action: 'Update User',

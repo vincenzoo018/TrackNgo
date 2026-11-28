@@ -532,15 +532,10 @@ class DocumentWorkflowService
     public function releaseToApplicant(Document $document, User $actor, ?string $ip = null, ?string $remarks = null): Document
     {
         $remarks = self::cleanRemarks($remarks);
-        $stepIndex = $document->total_steps ?: ($document->is_internal ? 6 : 7);
-        $document->update([
-            'status'                       => 'completed',
-            'completed_at'                 => now(),
-            'current_holder_id'            => null,
-            'current_holder_department_id' => null,
-            'held_for_user_id'             => null,
-            'current_step_index'           => $stepIndex,
-        ]);
+        // Only one release counts, even when the clerk and the automatic release meet
+        if (!$this->claimRelease($document, Document::CLOSED_STATUSES, false)) {
+            throw ValidationException::withMessages(['release' => 'This document has already been released.']);
+        }
 
         $this->auditTrailService->logDocumentAction(
             document: $document,
@@ -556,6 +551,67 @@ class DocumentWorkflowService
         $this->emailNotifier->documentReleased($document);
 
         return $document;
+    }
+
+    /**
+     * An approved document nobody released within the working days the Administrator set (System Configuration):
+     * it is released by the system so it does not pile up at Receiving, and the applicant is told it was approved
+     * and where to claim it if they have not yet. False when someone released (or returned) it first.
+     */
+    public function autoRelease(Document $document, int $workingDays): bool
+    {
+        $holderDept = $document->currentHolderDepartment?->department_name;
+        if (!$this->claimRelease($document, [Document::STATUS_APPROVED], true)) {
+            return false;
+        }
+
+        \App\Models\AuditTrail::create([
+            'category'     => 'action',
+            'document_id'  => $document->document_id,
+            'document_ref' => $document->reference_number,
+            'user_id'      => null,
+            'user_role'    => 'System / Auto-Release',
+            'department'   => $holderDept,
+            'action'       => 'Release',
+            'description'  => "Released automatically: not released within {$workingDays} working day" . ($workingDays === 1 ? '' : 's')
+                . ' at Receiving. Marked as completed.',
+            'ip_address'   => '127.0.0.1',
+            'timestamp'    => now(),
+        ]);
+
+        $this->smsNotifier->documentReleased($document, true);
+        $this->emailNotifier->documentReleased($document, true);
+
+        return true;
+    }
+
+    /**
+     * Mark the document released and completed in one conditional update, so a second release (the clerk and the
+     * automatic release at the same moment) finds nothing left to do.
+     *
+     * @param  string[]  $statuses  with $only true: the statuses it may be released from; false: those it may not
+     */
+    private function claimRelease(Document $document, array $statuses, bool $only): bool
+    {
+        $placeholders = implode(', ', array_fill(0, count($statuses), '?'));
+        $claimed = Document::whereKey($document->document_id)
+            ->whereRaw('LOWER(status) ' . ($only ? 'IN' : 'NOT IN') . " ({$placeholders})", $statuses)
+            ->update([
+                'status'                       => 'completed',
+                'completed_at'                 => now(),
+                'release_ready_at'             => null,
+                'current_holder_id'            => null,
+                'current_holder_department_id' => null,
+                'held_for_user_id'             => null,
+                'current_step_index'           => $document->total_steps ?: ($document->is_internal ? 6 : 7),
+                'updated_at'                   => now(),
+            ]);
+        if ($claimed !== 1) {
+            return false;
+        }
+        $document->refresh();
+
+        return true;
     }
 
     public function archive(Document $document, User $actor, ?string $ip = null): Document

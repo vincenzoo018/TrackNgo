@@ -23,8 +23,10 @@ import {
 import SignatureCanvas from 'react-signature-canvas';
 import { toast } from 'sonner';
 import { pinFieldsShown, validateEmployee } from '@/components/EmployeeFormFields';
+import { ContactVerifier, VERIFY_FIRST, needsVerification } from '@/components/trackngo/ContactVerifier';
+import type { VerifiedContacts } from '@/components/trackngo/ContactVerifier';
 import { DocumentPinFields, PIN_RULES_HINT } from '@/components/trackngo/DocumentPinFields';
-import { EMAIL_HINT, MOBILE_HINT, MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
+import { MOBILE_HINT, MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
 import { isSignaturePadEmpty, signaturePadDataUrl } from '@/lib/signature-pad';
 import { cn } from '@/lib/utils';
 
@@ -69,6 +71,8 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
     const [showPassword, setShowPassword] = useState(false);
     // Failures that are not a field error (session expired, server error, no connection)
     const [requestError, setRequestError] = useState<string | null>(null);
+    // The mobile number and email confirmed with a code (the server checks it again)
+    const [verified, setVerified] = useState<VerifiedContacts>({ email: null, mobile: null });
 
     const { data, setData, post, processing, errors, reset, clearErrors, setError, transform } = useForm({
         first_name: '',
@@ -92,8 +96,14 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
         clearErrors();
         setRequestError(null);
         setShowPassword(false);
+        setVerified({ email: null, mobile: null });
         signatureRef.current?.clear();
         onClose();
+    };
+
+    const markVerified = (channel: keyof VerifiedContacts, value: string) => {
+        setVerified(current => ({ ...current, [channel]: value }));
+        clearErrors(channel === 'email' ? 'email' : 'mobile_number');
     };
 
     // Auto-size signature canvas when modal opens
@@ -151,6 +161,12 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
         setRequestError(null);
 
         const found = check();
+        if (!found.email && needsVerification('email', data.email, null, verified)) {
+            found.email = VERIFY_FIRST.email;
+        }
+        if (!found.mobile_number && needsVerification('mobile', data.mobile_number, null, verified)) {
+            found.mobile_number = VERIFY_FIRST.mobile;
+        }
         if (isSignaturePadEmpty(signatureRef.current)) {
             found.signature = 'Draw the employee\'s signature. It is stamped on documents they sign.';
         }
@@ -186,7 +202,7 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
             onHttpException: (response: any) => {
                 const status = Number(response?.status);
                 setRequestError(
-                    status === 403 ? 'You are not allowed to create this account (HR cannot create or change Administrator accounts).'
+                    status === 403 ? 'You are not allowed to create this account (only the Administrator creates or changes HR and Administrator accounts).'
                     : status === 419 ? 'Your session expired. Please refresh the page and try again.'
                     : `The server could not save the employee (HTTP ${status || 'error'}). Please try again.`,
                 );
@@ -295,7 +311,7 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                     icon={<Mail className="h-4 w-4" />}
                 >
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <ModalField label="Email Address" required description={EMAIL_HINT} error={fieldErrors.email}>
+                        <ModalField label="Email Address" required error={fieldErrors.email}>
                             <input
                                 id={inputId('email')}
                                 type="email"
@@ -307,6 +323,7 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                                 placeholder="juan.delacruz@mati.gov.ph"
                                 className={fieldClass(fieldErrors.email)}
                             />
+                            <ContactVerifier channel="email" value={data.email} verified={verified} onVerified={markVerified} />
                         </ModalField>
 
                         <ModalField
@@ -359,6 +376,7 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                                     className={fieldClass(fieldErrors.mobile_number, 'pl-10 font-mono tracking-wide')}
                                 />
                             </div>
+                            <ContactVerifier channel="mobile" value={data.mobile_number} verified={verified} onVerified={markVerified} />
                         </ModalField>
                     </div>
                 </ModalSection>

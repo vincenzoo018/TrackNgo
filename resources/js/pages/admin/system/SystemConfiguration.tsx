@@ -1,5 +1,5 @@
 import { Head, router, useForm } from '@inertiajs/react';
-import { CalendarDays, Download, FileText, Plus } from 'lucide-react';
+import { CalendarDays, Download, FileText, Plus, Power, Save, SlidersHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { FlashMessage } from '@/components/trackngo/FlashMessage';
@@ -29,9 +29,50 @@ type Props = {
     year: number;
     years: number[];
     hasNationalList: boolean;
+    settings: Settings;
 };
 
-type Tab = 'types' | 'holidays';
+type Settings = {
+    sms_on: boolean;
+    email_on: boolean;
+    auto_release_days: number;
+    max_release_days: number;
+    sms_simulating: boolean;
+    email_configured: boolean;
+};
+
+type Tab = 'types' | 'holidays' | 'settings';
+
+const TABS: Tab[] = ['types', 'holidays', 'settings'];
+
+/** Power button of one notification channel */
+function PowerSwitch({ label, on, note, busy, onToggle }: { label: string; on: boolean; note?: string; busy: boolean; onToggle: () => void }) {
+    return (
+        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div>
+                <div className="text-[14px] font-medium text-slate-900">{label}</div>
+                <div className={`text-[12px] ${on ? 'text-emerald-700' : 'text-slate-500'}`}>
+                    {on ? 'On' : 'Off'}
+                    {note && <span className="text-amber-700"> · {note}</span>}
+                </div>
+            </div>
+            <button
+                type="button"
+                role="switch"
+                aria-checked={on}
+                aria-label={`${label}: turn ${on ? 'off' : 'on'}`}
+                title={on ? 'Turn off' : 'Turn on'}
+                onClick={onToggle}
+                disabled={busy}
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 transition-all disabled:opacity-60 ${on
+                    ? 'border-emerald-500 bg-emerald-500 text-white shadow-md shadow-emerald-500/30 hover:bg-emerald-600'
+                    : 'border-slate-300 bg-white text-slate-400 hover:border-slate-400 hover:text-slate-600'}`}
+            >
+                <Power className="h-5 w-5" />
+            </button>
+        </div>
+    );
+}
 
 const inputClass = 'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-[var(--tng-blue-500)] focus:ring-1 focus:ring-[var(--tng-blue-500)] disabled:bg-slate-50 disabled:text-slate-400';
 const labelClass = 'mb-1.5 block text-xs font-semibold text-slate-700';
@@ -60,9 +101,29 @@ function periodLabel(type: Pick<DocumentType, 'arta_processing_days' | 'counts_c
     return type.service_category === 'legislative' ? `${days} for the Mayor to sign or veto` : days;
 }
 
-export default function SystemConfiguration({ documentTypes, categories, holidays, holidayTypes, year, years, hasNationalList }: Props) {
-    const initialTab = (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'holidays') ? 'holidays' : 'types';
+export default function SystemConfiguration({ documentTypes, categories, holidays, holidayTypes, year, years, hasNationalList, settings }: Props) {
+    const requestedTab = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null;
+    const initialTab: Tab = TABS.includes(requestedTab as Tab) ? (requestedTab as Tab) : 'types';
     const [tab, setTab] = useState<Tab>(initialTab);
+    const [switching, setSwitching] = useState(false);
+    const releaseForm = useForm({ auto_release_days: settings.auto_release_days as number | string });
+
+    const toggle = (channel: 'sms' | 'email', on: boolean) => {
+        const label = channel === 'sms' ? 'SMS' : 'email';
+        if (!on && !window.confirm(`Turn off ${label} notifications? Document ${label} notices are not sent until they are turned back on.`)) {
+            return;
+        }
+        router.post('/admin/system/notifications', { channel, on }, {
+            preserveScroll: true,
+            preserveState: true,
+            onStart: () => setSwitching(true),
+            onFinish: () => setSwitching(false),
+        });
+    };
+    const saveRelease = (e: React.FormEvent) => {
+        e.preventDefault();
+        releaseForm.put('/admin/system/auto-release', { preserveScroll: true, preserveState: true });
+    };
     const [typeModal, setTypeModal] = useState<DocumentType | 'new' | null>(null);
     const [holidayModal, setHolidayModal] = useState<Holiday | 'new' | null>(null);
 
@@ -128,6 +189,7 @@ export default function SystemConfiguration({ documentTypes, categories, holiday
                     tabs={[
                         { id: 'types', label: 'Document Types', icon: <FileText className="h-4 w-4" />, count: documentTypes.length },
                         { id: 'holidays', label: 'Holiday Calendar', icon: <CalendarDays className="h-4 w-4" />, count: holidays.length },
+                        { id: 'settings', label: 'Settings', icon: <SlidersHorizontal className="h-4 w-4" /> },
                     ]}
                     activeTab={tab}
                     onChange={setTab}
@@ -252,6 +314,55 @@ export default function SystemConfiguration({ documentTypes, categories, holiday
                                 </table>
                             </div>
                         </div>
+                    </div>
+                )}
+
+                {tab === 'settings' && (
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                        <section className="overflow-hidden rounded-xl border border-[var(--tng-slate-200)] bg-white shadow-xs">
+                            <h2 className="border-b border-[var(--tng-slate-200)] bg-[var(--tng-slate-50)] px-4 py-3 text-[14px] font-semibold text-slate-800">Notifications</h2>
+                            <div className="divide-y divide-[var(--tng-slate-100)]">
+                                <PowerSwitch
+                                    label="SMS Notifications"
+                                    on={settings.sms_on}
+                                    note={settings.sms_on && settings.sms_simulating ? 'Simulation mode (.env)' : undefined}
+                                    busy={switching}
+                                    onToggle={() => toggle('sms', !settings.sms_on)}
+                                />
+                                <PowerSwitch
+                                    label="Email Notifications"
+                                    on={settings.email_on}
+                                    note={settings.email_on && !settings.email_configured ? 'Disabled in .env' : undefined}
+                                    busy={switching}
+                                    onToggle={() => toggle('email', !settings.email_on)}
+                                />
+                            </div>
+                        </section>
+
+                        <section className="overflow-hidden rounded-xl border border-[var(--tng-slate-200)] bg-white shadow-xs">
+                            <h2 className="border-b border-[var(--tng-slate-200)] bg-[var(--tng-slate-50)] px-4 py-3 text-[14px] font-semibold text-slate-800">Automatic Release</h2>
+                            <form onSubmit={saveRelease} className="space-y-2 px-4 py-3.5">
+                                <label htmlFor="auto-release-days" className={labelClass}>Release approved documents after</label>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <input
+                                        id="auto-release-days"
+                                        type="number"
+                                        min={0}
+                                        max={settings.max_release_days}
+                                        value={releaseForm.data.auto_release_days}
+                                        onChange={(e) => releaseForm.setData('auto_release_days', e.target.value)}
+                                        className={`${inputClass} w-24`}
+                                    />
+                                    <span className="text-[13px] text-slate-600">working days at Receiving</span>
+                                    <button type="submit" disabled={releaseForm.processing} className={`${primaryButton} ml-auto disabled:opacity-60`}>
+                                        <Save className="h-4 w-4" /> Save
+                                    </button>
+                                </div>
+                                {releaseForm.errors.auto_release_days
+                                    ? <p className={errorClass}>{releaseForm.errors.auto_release_days}</p>
+                                    : <p className="text-[12px] text-slate-500">0 turns it off</p>}
+                            </form>
+                        </section>
                     </div>
                 )}
             </div>

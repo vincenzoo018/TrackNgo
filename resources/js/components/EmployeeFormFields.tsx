@@ -1,5 +1,17 @@
+import { ContactVerifier } from '@/components/trackngo/ContactVerifier';
+import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
 import { DocumentPinFields, PIN_RULES_HINT } from '@/components/trackngo/DocumentPinFields';
-import { EMAIL_HINT, MOBILE_HINT, MOBILE_LENGTH, documentPinError, emailError, mobileDigits, mobileNumberError, nameError } from '@/lib/form-rules';
+import { MOBILE_HINT, MOBILE_LENGTH, documentPinError, emailError, mobileDigits, mobileNumberError, nameError } from '@/lib/form-rules';
+
+/** Code confirmation of the mobile number and email (new accounts: both; edits: the ones that changed) */
+export type ContactVerificationProps = {
+    verified: VerifiedContacts;
+    onVerified: (channel: VerifyChannel, value: string) => void;
+    /** The account's saved contacts (edits) */
+    savedEmail?: string | null;
+    savedMobile?: string | null;
+    userId?: number | string | null;
+};
 
 export type EmployeeFieldValues = {
     first_name: string;
@@ -28,6 +40,7 @@ type Props = {
     pinMode: 'register' | 'reset' | 'hidden';
     /** 'reset' mode: whether the employee already has a PIN */
     hasPin?: boolean;
+    verification: ContactVerificationProps;
 };
 
 /** Roles that only monitor documents (CART) need no document PIN; mirrors config/document_permissions.php */
@@ -75,7 +88,7 @@ export function validateEmployee(
 }
 
 /** Name, contact, department / role, password and document PIN fields of the HR Add and Edit Employee pages. */
-export function EmployeeFormFields({ data, setData, errors, departments, roles, passwordPlaceholder, pinMode, hasPin = false }: Props) {
+export function EmployeeFormFields({ data, setData, errors, departments, roles, passwordPlaceholder, pinMode, hasPin = false, verification }: Props) {
     const pinRequired = pinMode === 'register' && roleNeedsPin(roles, data.role_id);
 
     return (
@@ -129,9 +142,15 @@ export function EmployeeFormFields({ data, setData, errors, departments, roles, 
                         className={`w-full rounded-xl border px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20 ${errors.email ? 'border-red-500' : 'border-[var(--tng-slate-200)]'}`}
                         placeholder="juan@mati.gov.ph"
                     />
-                    {errors.email
-                        ? <p className="text-xs text-red-500">{errors.email}</p>
-                        : <p className="text-xs text-[var(--tng-slate-400)]">{EMAIL_HINT}</p>}
+                    {errors.email && <p className="text-xs text-red-500">{errors.email}</p>}
+                    <ContactVerifier
+                        channel="email"
+                        value={data.email}
+                        savedValue={verification.savedEmail}
+                        userId={verification.userId}
+                        verified={verification.verified}
+                        onVerified={verification.onVerified}
+                    />
                 </div>
             </div>
 
@@ -181,6 +200,14 @@ export function EmployeeFormFields({ data, setData, errors, departments, roles, 
                     {errors.mobile_number
                         ? <p className="text-xs text-red-500">{errors.mobile_number}</p>
                         : <p className="text-xs text-[var(--tng-slate-400)]">{MOBILE_HINT}</p>}
+                    <ContactVerifier
+                        channel="mobile"
+                        value={data.mobile_number}
+                        savedValue={verification.savedMobile}
+                        userId={verification.userId}
+                        verified={verification.verified}
+                        onVerified={verification.onVerified}
+                    />
                 </div>
                 <div className="space-y-2">
                     <label className="text-sm font-medium text-[var(--tng-slate-700)]">Password</label>

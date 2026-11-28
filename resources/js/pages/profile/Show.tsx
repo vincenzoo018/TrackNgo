@@ -4,8 +4,11 @@ import { DocumentPinFields, PIN_RULES_HINT, PinInput } from '@/components/trackn
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
 import { ROLE_LABELS } from '@/types/trackngo';
 import type { UserRole } from '@/types/trackngo';
-import { EMAIL_HINT, MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
+import { MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
 import { cn } from '@/lib/utils';
+import { ContactVerifier, VERIFY_FIRST, needsVerification } from '@/components/trackngo/ContactVerifier';
+import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
+import { useState } from 'react';
 import { CollapsiblePanel } from '@/components/trackngo/CollapsiblePanel';
 
 const fieldClass = 'w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20';
@@ -50,8 +53,23 @@ export default function ProfileShow() {
         mobile_number: user.mobile_number || '',
     });
 
+    // A changed mobile number or email is confirmed with a code before it is saved
+    const [verified, setVerified] = useState<VerifiedContacts>({ email: null, mobile: null });
+    const markVerified = (channel: VerifyChannel, value: string) => {
+        setVerified(current => ({ ...current, [channel]: value }));
+        profileForm.clearErrors(channel === 'email' ? 'email' : 'mobile_number');
+    };
+
     const updateProfile = (e: React.FormEvent) => {
         e.preventDefault();
+        const unverified = {
+            ...(needsVerification('email', profileForm.data.email ?? '', user.email, verified) ? { email: VERIFY_FIRST.email } : {}),
+            ...(needsVerification('mobile', profileForm.data.mobile_number, user.mobile_number, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
+        };
+        if (Object.keys(unverified).length > 0) {
+            profileForm.setError(unverified);
+            return;
+        }
         profileForm.put('/profile', {
             preserveScroll: true,
         });
@@ -210,9 +228,8 @@ export default function ProfileShow() {
                                                 className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white pl-10 pr-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
                                             />
                                         </div>
-                                        {profileForm.errors.email
-                                            ? <p className="mt-1 text-sm text-red-600">{profileForm.errors.email}</p>
-                                            : <p className="mt-1 text-xs text-[var(--tng-slate-400)]">{EMAIL_HINT}</p>}
+                                        {profileForm.errors.email && <p className="mt-1 text-sm text-red-600">{profileForm.errors.email}</p>}
+                                        <ContactVerifier channel="email" value={profileForm.data.email ?? ''} savedValue={user.email} userId={user.id} verified={verified} onVerified={markVerified} />
                                     </div>
                                     <div className="md:col-span-2">
                                         <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
@@ -229,6 +246,7 @@ export default function ProfileShow() {
                                             placeholder="09171234567"
                                         />
                                         {profileForm.errors.mobile_number && <p className="mt-1 text-sm text-red-600">{profileForm.errors.mobile_number}</p>}
+                                        <ContactVerifier channel="mobile" value={profileForm.data.mobile_number} savedValue={user.mobile_number} userId={user.id} verified={verified} onVerified={markVerified} />
                                     </div>
                                     {/* Assigned by HR / the Administrator: shown, never edited here */}
                                     {[['Department', deptName], ['Role', user.role?.role_name ?? roleLabel]].map(([label, value]) => (

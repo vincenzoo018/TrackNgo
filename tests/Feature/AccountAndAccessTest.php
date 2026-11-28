@@ -132,13 +132,53 @@ class AccountAndAccessTest extends TestCase
             ->assertSessionHasErrors('role_id');
         $this->assertDatabaseMissing('users', ['email' => 'new.person@example.test']);
 
-        // Any other role is fine
-        $this->actingAs($this->hr)->post('/hr/employees', $this->employeePayload())->assertSessionHasNoErrors();
+        // An employee role is fine (once the mobile number and email are verified)
+        $this->actingAs($this->hr)->post('/hr/employees', $this->employeePayload())->assertSessionHasErrors(['email', 'mobile_number']);
+        $this->actingAs($this->hr)->post('/hr/employees', $this->withVerifiedContacts($this->hr, $this->employeePayload()))->assertSessionHasNoErrors();
         $this->assertSame($this->headRole->role_id, User::where('email', 'new.person@example.test')->value('role_id'));
 
         // The Admin role is not even offered to HR
         $roles = $this->actingAs($this->hr)->get('/hr/employees/create')->viewData('page')['props']['dbRoles'];
         $this->assertNotContains('Admin', array_column($roles, 'role_name'));
+    }
+
+    public function test_hr_creates_employee_accounts_only_and_never_hr_accounts(): void
+    {
+        $hrRole = Role::where('role_name', 'HR')->firstOrFail();
+        $this->actingAs($this->hr)->post('/hr/employees', $this->withVerifiedContacts($this->hr, $this->employeePayload(['role_id' => $hrRole->role_id])))
+            ->assertSessionHasErrors(['role_id' => 'Only an Administrator can create HR or Administrator accounts, or give those roles.']);
+        $this->assertDatabaseMissing('users', ['email' => 'new.person@example.test']);
+
+        // Offered to HR: the employee roles only
+        $roles = array_column($this->actingAs($this->hr)->get('/hr/employees/create')->viewData('page')['props']['dbRoles'], 'role_name');
+        $this->assertNotContains('HR', $roles);
+        $this->assertNotContains('Admin', $roles);
+        $this->assertContains('Department Head', $roles);
+
+        // Another HR account is the Administrator's to manage: not listed, not editable, not deactivated
+        $colleague = User::forceCreate([
+            'first_name' => 'Other', 'last_name' => 'Officer', 'email' => 'other.hr@example.test', 'password' => Hash::make('password'),
+            'role_id' => $hrRole->role_id, 'department_id' => $this->engineering->department_id, 'mobile_number' => '09178889999', 'is_active' => true,
+        ]);
+        $listed = array_column($this->actingAs($this->hr)->get('/hr/employees')->viewData('page')['props']['dbEmployees'], 'id');
+        $this->assertNotContains($colleague->id, $listed);
+        $this->assertContains($this->hr->id, $listed);
+        $this->actingAs($this->hr)->put("/hr/employees/{$colleague->id}", $this->employeePayload(['email' => $colleague->email, 'mobile_number' => $colleague->mobile_number, 'role_id' => $hrRole->role_id, 'is_active' => false]))->assertForbidden();
+        $this->actingAs($this->hr)->delete("/hr/employees/{$colleague->id}")->assertForbidden();
+        $this->assertTrue((bool) $colleague->refresh()->is_active);
+
+        // Promoting an employee to HR is refused too
+        $this->actingAs($this->hr)->put("/hr/employees/{$this->engineer->id}", $this->employeePayload([
+            'email' => $this->engineer->email, 'role_id' => $hrRole->role_id, 'is_active' => true,
+        ]))->assertSessionHasErrors('role_id');
+        $this->assertSame($this->headRole->role_id, $this->engineer->refresh()->role_id);
+
+        // The Administrator creates HR accounts
+        $this->actingAs($this->admin)->post('/admin/users', $this->withVerifiedContacts($this->admin, [
+            'first_name' => 'Lia', 'last_name' => 'Uy', 'email' => 'lia@example.test', 'password' => 'secret12', 'mobile_number' => '09175556666',
+            'department_id' => $this->engineering->department_id, 'role_id' => $hrRole->role_id, 'document_pin' => '246810', 'document_pin_confirmation' => '246810',
+        ]))->assertSessionHasNoErrors();
+        $this->assertSame($hrRole->role_id, User::where('email', 'lia@example.test')->value('role_id'));
     }
 
     public function test_hr_cannot_take_over_or_promote_to_an_administrator_account(): void
@@ -168,7 +208,7 @@ class AccountAndAccessTest extends TestCase
 
         $this->post('/hr/employees', $this->employeePayload(['first_name' => 'J0hn', 'last_name' => 'Smith<b>']))
             ->assertSessionHasErrors(['first_name', 'last_name']);
-        $this->post('/hr/employees', $this->employeePayload(['first_name' => 'Ma. Niña', 'last_name' => "O'Brien-Santos"]))
+        $this->post('/hr/employees', $this->withVerifiedContacts($this->hr, $this->employeePayload(['first_name' => 'Ma. Niña', 'last_name' => "O'Brien-Santos"])))
             ->assertSessionHasNoErrors();
     }
 

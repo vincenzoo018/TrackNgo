@@ -50,30 +50,25 @@ return [
     |   SMS_ENABLED=false                    -> never calls Semaphore; SMS are logged as "simulated"
     |   SMS_ENABLED=true,  SMS_DRY_RUN=true  -> still simulated (dry run always wins)
     |   SMS_ENABLED=true,  SMS_DRY_RUN=false -> real SMS through Semaphore
+    | On top of these, the Administrator's power switch in System Configuration turns document SMS off and on.
+    | There is no daily quota; a loop guard and a per-minute pace (below Semaphore's limit) protect the credits.
     | Run `php artisan config:clear` after changing these if the config is cached.
     */
     'sms' => [
-        'enabled'              => (bool) env('SMS_ENABLED', false),
-        'dry_run'              => (bool) env('SMS_DRY_RUN', true),
-        // Safety limits against loops, duplicate runs and accidental bulk sends
-        'max_per_user_per_day' => (int) env('SMS_MAX_PER_USER_PER_DAY', 10),
-        'max_per_document'     => (int) env('SMS_MAX_PER_DOCUMENT', 10),
-        'min_interval_seconds' => (int) env('SMS_MIN_INTERVAL_SECONDS', 60),
-        'max_per_day'          => (int) env('SMS_MAX_PER_DAY', 200),
-        'max_attempts'         => (int) env('SMS_MAX_ATTEMPTS', 3),
+        'enabled'      => (bool) env('SMS_ENABLED', false),
+        'dry_run'      => (bool) env('SMS_DRY_RUN', true),
+        'max_attempts' => (int) env('SMS_MAX_ATTEMPTS', 3),
     ],
 
     /*
     | Email notifications (see app/Services/Email/EmailService.php). The SMTP account itself is the MAIL_* settings
-    | in config/mail.php. TRACKNGO_EMAIL_ENABLED=false records each event as "disabled" and sends nothing.
+    | in config/mail.php. TRACKNGO_EMAIL_ENABLED=false records each event as "disabled" and sends nothing; the
+    | Administrator's power switch in System Configuration does the same while it is off. There is no daily quota:
+    | a loop guard stops runaway repeats, and the provider's own sending limit holds mail back instead of losing it.
     | Run `php artisan config:clear` after changing these if the config is cached.
     */
     'email' => [
         'enabled'                   => (bool) env('TRACKNGO_EMAIL_ENABLED', false),
-        // Our own ceiling, kept well below the provider's (Gmail's limits vary by account and can change)
-        'max_per_day'               => (int) env('TRACKNGO_EMAIL_MAX_PER_DAY', 50),
-        // Safety limit against loops and accidental bulk sends to one address
-        'max_per_recipient_per_day' => (int) env('TRACKNGO_EMAIL_MAX_PER_RECIPIENT_PER_DAY', 10),
         'max_attempts'              => (int) env('TRACKNGO_EMAIL_MAX_ATTEMPTS', 3),
         // Placeholder domains of demo accounts (comma separated, e.g. "mati.com"): logged as skipped, never sent
         'blocked_domains'           => array_values(array_filter(array_map(

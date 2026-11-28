@@ -23,6 +23,7 @@ class SmsDashboardController extends Controller
                 'enabled'          => (bool) config('services.sms.enabled'),
                 'dryRun'           => (bool) config('services.sms.dry_run'),
                 'simulating'       => $sms->simulating(),
+                'switchedOn'       => $sms->switchedOn(),
                 'apiKeyConfigured' => filled(config('services.semaphore.api_key')),
                 'senderName'       => config('services.semaphore.sender_name') ?: null,
                 // Cached for 5 minutes (Semaphore allows 2 balance requests per minute)

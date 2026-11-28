@@ -2,6 +2,8 @@ import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 import SignatureCanvas from 'react-signature-canvas';
 import { EmployeeFormFields, EmployeeFieldValues, pinFieldsShown, validateEmployee } from '@/components/EmployeeFormFields';
+import { VERIFY_FIRST, needsVerification } from '@/components/trackngo/ContactVerifier';
+import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
 import { Save, ChevronRight, Home, Eraser, PenLine } from 'lucide-react';
 import { toast } from 'sonner';
@@ -45,6 +47,12 @@ export default function Edit({ dbEmployee, dbDepartments, dbRoles, currentSignat
     // HR changes their own PIN in Profile Settings (with the current one), not here
     const isOwnRecord = String(usePage<any>().props.auth?.user?.id) === String(dbEmployee.id);
     const pinMode = isOwnRecord ? 'hidden' : 'reset';
+    // A changed mobile number or email is confirmed with a code before it is saved
+    const [verified, setVerified] = useState<VerifiedContacts>({ email: null, mobile: null });
+    const markVerified = (channel: VerifyChannel, value: string) => {
+        setVerified(current => ({ ...current, [channel]: value }));
+        clearErrors(channel === 'email' ? 'email' : 'mobile_number');
+    };
     // Editing a field clears its message (the PIN and its confirmation share one)
     const updateField = (field: keyof EmployeeFieldValues, value: string) => {
         setData(field, value);
@@ -56,6 +64,14 @@ export default function Edit({ dbEmployee, dbDepartments, dbRoles, currentSignat
 
         clearErrors();
         const found = validateEmployee(data, { roles: dbRoles, pinMode, passwordRequired: false });
+        if (!found.email && needsVerification('email', data.email, dbEmployee.email, verified)) {
+            found.email = VERIFY_FIRST.email;
+        }
+
+        if (!found.mobile_number && needsVerification('mobile', data.mobile_number, dbEmployee.mobile_number, verified)) {
+            found.mobile_number = VERIFY_FIRST.mobile;
+        }
+
         if (Object.keys(found).length > 0) {
             setError(found as any);
             toast.error('Please fix the highlighted fields.');
@@ -132,6 +148,13 @@ export default function Edit({ dbEmployee, dbDepartments, dbRoles, currentSignat
                         passwordPlaceholder="Leave blank to keep current password"
                         pinMode={pinMode}
                         hasPin={Boolean(dbEmployee.has_document_pin)}
+                        verification={{
+                            verified,
+                            onVerified: markVerified,
+                            savedEmail: dbEmployee.email,
+                            savedMobile: dbEmployee.mobile_number,
+                            userId: dbEmployee.id,
+                        }}
                     />
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

@@ -11,6 +11,7 @@ use App\Models\DocumentType;
 use App\Models\EmailNotification;
 use App\Models\Role;
 use App\Models\SystemNotification;
+use App\Models\SystemSetting;
 use App\Models\User;
 use App\Services\Cart\ArtaMonitor;
 
@@ -67,8 +68,6 @@ class EmailNotificationTest extends TestCase
             'services.sms.enabled'                     => false,
             'services.sms.dry_run'                     => true,
             'services.email.enabled'                   => true,
-            'services.email.max_per_day'               => 50,
-            'services.email.max_per_recipient_per_day' => 10,
             'services.email.max_attempts'              => 3,
             'services.email.blocked_domains'           => [],
             'mail.default'                             => 'array',
@@ -437,7 +436,7 @@ class EmailNotificationTest extends TestCase
         $this->actingAs($hr)->post('/hr/employees', $payload + ['email' => 'new.person@@example'])->assertSessionHasErrors('email');
         $this->actingAs($this->admin)->post('/admin/users', $payload + ['email' => 'new person@example.test'])->assertSessionHasErrors('email');
 
-        $this->actingAs($hr)->post('/hr/employees', $payload + ['email' => ' New.Person@Example.TEST '])->assertSessionHasNoErrors();
+        $this->actingAs($hr)->post('/hr/employees', $this->withVerifiedContacts($hr, $payload + ['email' => ' New.Person@Example.TEST ']))->assertSessionHasNoErrors();
         $this->assertTrue(User::where('email', 'new.person@example.test')->exists());
 
         // The same mailbox in another spelling is a duplicate
@@ -474,15 +473,16 @@ class EmailNotificationTest extends TestCase
         $this->assertCount(2, $this->sent(self::APPLICANT_EMAIL));
     }
 
-    public function test_a_send_job_that_runs_twice_sends_once(): void
+    public function test_a_send_that_runs_twice_sends_once(): void
     {
         Queue::fake();
+        $this->withDefer(); // keep the after-response send for us to run by hand
         $email = app(EmailService::class)->notify('test', 'twice', 'someone@example.test', 'Someone', EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']]);
 
-        // Sending happens in a queued job, never inside the request that caused the event
-        Queue::assertPushed(SendEmailNotification::class, fn ($job) => $job->emailId === $email->id);
+        // Sent right after the response, never inside the request that caused the event, and not left to the queue
         $this->assertSame(EmailNotification::QUEUED, $email->refresh()->status);
         $this->assertCount(0, $this->sent());
+        Queue::assertNothingPushed();
 
         app(EmailService::class)->attempt($email->id);
         app(EmailService::class)->attempt($email->id);
@@ -491,41 +491,95 @@ class EmailNotificationTest extends TestCase
         $this->assertSame([EmailNotification::SENT, 1], [$email->refresh()->status, $email->attempts]);
     }
 
-    public function test_the_daily_cap_defers_emails_and_sends_them_when_the_cap_allows(): void
+    public function test_emails_go_out_right_away_without_waiting_for_the_queue(): void
     {
-        config(['services.email.max_per_day' => 2]);
-        $service = app(EmailService::class);
+        Queue::fake();
+        $doc = $this->externalDocument();
 
-        foreach (range(1, 3) as $i) {
-            $service->notify('test', "cap:{$i}", "person{$i}@example.test", "Person {$i}", EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']]);
-        }
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/approve-route")->assertSessionHasNoErrors();
 
-        $this->assertCount(2, $this->sent());
-        $deferred = EmailNotification::where('status', EmailNotification::DEFERRED)->sole();
-        $this->assertStringContainsString('TRACKNGO_EMAIL_MAX_PER_DAY', $deferred->error_message);
-
-        $this->assertSame(0, $service->sendDeferred(), 'still the same day');
-        $this->artisan('email:send-pending')->assertSuccessful();
-        $this->assertCount(2, $this->sent());
-
-        $this->travel(1)->days();
-        $this->assertSame(1, $service->sendDeferred());
-        $this->assertSame(EmailNotification::SENT, $deferred->refresh()->status);
-        $this->assertCount(3, $this->sent());
+        $this->assertSame(EmailNotification::SENT, EmailNotification::sole()->status);
+        $this->assertCount(1, $this->sent(self::APPLICANT_EMAIL));
+        Queue::assertNothingPushed();
     }
 
-    public function test_the_per_recipient_limit_stops_bulk_sends(): void
+    public function test_a_first_send_that_never_ran_is_handed_to_the_queue_once(): void
     {
-        config(['services.email.max_per_recipient_per_day' => 2]);
+        Queue::fake();
+        $this->withDefer(); // the process stopped before its after-response work
+        $email = app(EmailService::class)->notify('test', 'lost', 'someone@example.test', 'Someone', EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']]);
+
+        app(EmailService::class)->sendDeferred();
+        Queue::assertNothingPushed(); // it may still be on its way
+
+        $this->travel(3)->minutes();
+        app(EmailService::class)->sendDeferred();
+        app(EmailService::class)->sendDeferred();
+        Queue::assertPushed(SendEmailNotification::class, 1);
+        Queue::assertPushed(SendEmailNotification::class, fn ($job) => $job->emailId === $email->id);
+    }
+
+    public function test_there_is_no_daily_quota(): void
+    {
         $service = app(EmailService::class);
 
-        foreach (range(1, 4) as $i) {
-            $service->notify('test', "loop:{$i}", 'same@example.test', 'Same', EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']]);
+        foreach (range(1, 60) as $i) {
+            $service->notify('test', "busy-day:{$i}", "person{$i}@example.test", "Person {$i}", EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']]);
+        }
+        // One person getting many notices about different documents in a day is normal too
+        foreach (range(1, 15) as $i) {
+            $service->notify('test', "same-person:{$i}", 'same@example.test', 'Same', EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']]);
         }
 
-        $this->assertCount(2, $this->sent());
-        $this->assertSame(2, EmailNotification::where('status', EmailNotification::SKIPPED)->count());
-        $this->assertStringContainsString('TRACKNGO_EMAIL_MAX_PER_RECIPIENT_PER_DAY', EmailNotification::where('status', 'skipped')->first()->error_message);
+        $this->assertCount(75, $this->sent());
+        $this->assertSame(0, EmailNotification::whereIn('status', [EmailNotification::DEFERRED, EmailNotification::SKIPPED])->count());
+    }
+
+    public function test_the_loop_guard_stops_a_burst_about_one_document_to_one_address(): void
+    {
+        $doc = $this->externalDocument();
+        $service = app(EmailService::class);
+
+        foreach (range(1, 8) as $i) {
+            $service->notify('test', "loop:{$i}", 'same@example.test', 'Same', EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']], $doc);
+        }
+
+        $this->assertCount(5, $this->sent('same@example.test'));
+        $this->assertSame(3, EmailNotification::where('status', EmailNotification::SKIPPED)->count());
+        $this->assertStringContainsString('Loop guard', EmailNotification::where('status', 'skipped')->first()->error_message);
+
+        // A while later it is normal traffic again
+        $this->travel(11)->minutes();
+        $service->notify('test', 'loop:later', 'same@example.test', 'Same', EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']], $doc);
+        $this->assertCount(6, $this->sent('same@example.test'));
+    }
+
+    public function test_the_admin_power_switch_turns_document_emails_off_and_on(): void
+    {
+        $this->actingAs($this->admin)->post('/admin/system/notifications', ['channel' => 'email', 'on' => false])->assertSessionHas('success');
+        $this->assertFalse(SystemSetting::emailOn());
+        $doc = $this->externalDocument();
+
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/approve-route")->assertSessionHasNoErrors();
+        $off = EmailNotification::sole();
+        $this->assertSame(EmailNotification::DISABLED, $off->status);
+        $this->assertStringContainsString('System Configuration', $off->error_message);
+        $this->assertCount(0, $this->sent());
+
+        $this->actingAs($this->admin)->post('/admin/system/notifications', ['channel' => 'email', 'on' => true]);
+        $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/release")->assertSessionHasNoErrors();
+        $this->assertCount(1, $this->sent(self::APPLICANT_EMAIL));
+
+        // Switched off while one is waiting: it is not sent either
+        $this->withDefer();
+        $waiting = app(EmailService::class)->notify('test', 'waiting', 'someone@example.test', 'Someone', EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']]);
+        SystemSetting::put(SystemSetting::EMAIL_NOTIFICATIONS, '0');
+        app(EmailService::class)->attempt($waiting->id);
+        $this->assertSame(EmailNotification::DISABLED, $waiting->refresh()->status);
+
+        // Only the Administrator has the switch
+        $this->actingAs($this->clerk)->post('/admin/system/notifications', ['channel' => 'email', 'on' => true])->assertRedirect();
+        $this->assertFalse(SystemSetting::emailOn());
     }
 
     public function test_placeholder_domains_are_never_emailed_but_real_addresses_are(): void
@@ -600,6 +654,7 @@ class EmailNotificationTest extends TestCase
 
     public function test_temporary_failures_are_retried_with_backoff_on_the_same_record(): void
     {
+        Queue::fake(); // the retry is handed to the queue with its backoff; run here by hand
         $transport = $this->scriptedMailer([
             new TransportException('Connection could not be established with host "smtp.gmail.com:587": timed out'),
             new TransportException('Expected response code "250" but got code "421", with message "421 4.7.0 Try again later".', 421),
@@ -613,6 +668,7 @@ class EmailNotificationTest extends TestCase
         $this->assertSame([EmailNotification::QUEUED, 1], [$email->status, $email->attempts]);
         $this->assertTrue($email->next_attempt_at->isFuture());
         $this->assertStringContainsString('Could not reach the mail server', $email->error_message);
+        Queue::assertPushed(SendEmailNotification::class, fn ($job) => $job->emailId === $email->id && $job->delay !== null);
 
         $this->assertSame(300, $service->attempt($email->id), 'second failure waits 5 minutes');
         $this->assertNull($service->attempt($email->id));
@@ -668,6 +724,7 @@ class EmailNotificationTest extends TestCase
     public function test_an_interrupted_send_is_marked_failed_and_not_resent(): void
     {
         Queue::fake();
+        $this->withDefer();
         $email = app(EmailService::class)->notify('test', 'stuck', 'someone@example.test', 'Someone', EmailNotification::RECIPIENT_TEST, 'Subject', ['lines' => ['Hi']]);
         $email->forceFill(['status' => EmailNotification::SENDING, 'attempts' => 1])->save();
 
@@ -712,7 +769,7 @@ class EmailNotificationTest extends TestCase
                 ->where('emailLogs.0.recipient_email', 'an•••@example.test')
                 ->where('emailStatus.enabled', true)
                 ->where('today.sent', 2)
-                ->where('today.cap', 50)
+                ->missing('today.cap')
                 ->missing('emailStatus.password'));
         $this->assertStringNotContainsString(self::APPLICANT_EMAIL, $this->actingAs($this->admin)->get('/admin/notifications/email')->getContent());
         $this->assertStringNotContainsString('secret-app-password', $this->actingAs($this->admin)->get('/admin/notifications/email')->getContent());

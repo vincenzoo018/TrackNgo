@@ -10,6 +10,7 @@ use App\Models\Role;
 use App\Models\User;
 use App\Rules\PhilippineMobileNumber;
 use App\Services\User\AccountGuard;
+use App\Services\User\ContactVerificationService;
 use App\Services\User\DocumentPinService;
 use App\Support\EmailAddress;
 use App\Support\PhilippineMobile;
@@ -26,14 +27,14 @@ class EmployeeController extends Controller
     public function __construct(
         protected AuditTrailServiceInterface $auditTrailService,
         protected DocumentPinService $documentPins,
-        protected AccountGuard $accounts
+        protected AccountGuard $accounts,
+        protected ContactVerificationService $verifications
     ) {}
 
     public function index(Request $request)
     {
-        // Administrator accounts are managed by the Admin only
-        $employees = User::with(['department', 'role'])
-            ->whereDoesntHave('role', fn ($q) => $q->where('role_name', 'Admin'))
+        // HR and Administrator accounts are managed by the Admin only (HR keeps their own record)
+        $employees = AccountGuard::limitToManageable(User::with(['department', 'role']), $request->user())
             ->orderBy('last_name', 'asc')->orderBy('first_name', 'asc')->get();
         $departments = Department::orderBy('department_name', 'asc')->get();
         $roles = AccountGuard::assignableRoles($request->user())->sortBy('role_name')->values();
@@ -72,8 +73,10 @@ class EmployeeController extends Controller
         ] + DocumentPinService::staffRules(DocumentPinService::roleIdRequiresPin($request->input('role_id'))),
             self::messages() + ['signature.required' => 'Draw the employee\'s signature.']);
 
-        // HR never creates an Administrator
+        // HR never creates an HR or Administrator account
         $this->accounts->ensureRoleAssignable($request->user(), $validated['role_id']);
+        // The mobile number and email were proven real with a code
+        $this->verifications->ensureVerified($request->user(), $validated);
 
         $pin = $validated['document_pin'] ?? null;
         unset($validated['document_pin']);
@@ -86,6 +89,7 @@ class EmployeeController extends Controller
             if ($pin) {
                 $this->documentPins->setByStaff($user, $pin, $request->user(), $request->ip());
             }
+            $this->verifications->consume($request->user(), $validated);
         });
 
         return redirect()->route('hr.employees.index')->with('success', 'Employee saved successfully.');
@@ -130,7 +134,12 @@ class EmployeeController extends Controller
         $this->accounts->ensureCanManage($request->user(), $employee);
         $employee->load(['department', 'role']);
         $departments = Department::orderBy('department_name', 'asc')->get();
-        $roles = AccountGuard::assignableRoles($request->user())->sortBy('role_name')->values();
+        $roles = AccountGuard::assignableRoles($request->user());
+        // HR's own record keeps showing its role (which they cannot change) in the list
+        if ($employee->role && !$roles->contains('role_id', $employee->role_id)) {
+            $roles->push($employee->role);
+        }
+        $roles = $roles->sortBy('role_name')->values();
 
         return Inertia::render('hr/employees/Edit', [
             'dbEmployee' => $employee,
@@ -158,8 +167,13 @@ class EmployeeController extends Controller
             // Optional: HR resets a forgotten document PIN (the owner changes it in Profile Settings)
         ] + DocumentPinService::staffRules(false), self::messages());
 
-        $this->accounts->ensureRoleAssignable($request->user(), $validated['role_id']);
+        // A role is checked only when it changes (HR's own record keeps its HR role)
+        if ((int) $validated['role_id'] !== (int) $employee->role_id) {
+            $this->accounts->ensureRoleAssignable($request->user(), $validated['role_id']);
+        }
         $this->accounts->ensureNotSelfEscalation($request->user(), $employee, $validated);
+        // A changed mobile number or email was proven real with a code
+        $this->verifications->ensureVerified($request->user(), $validated, $employee);
 
         $data = $validated;
         unset($data['document_pin']);
@@ -176,6 +190,7 @@ class EmployeeController extends Controller
             $this->documentPins->setByStaff($employee, $validated['document_pin'], $request->user(), $request->ip());
         }
         $employee->update($data);
+        $this->verifications->consume($request->user(), $validated);
 
         $this->auditTrailService->logUserAction(
             action: 'Update Employee',

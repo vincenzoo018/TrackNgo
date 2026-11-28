@@ -65,12 +65,16 @@ class DocumentSmsNotifier
         });
     }
 
-    /** External document released at the counter: the applicant. */
-    public function documentReleased(Document $document): void
+    /**
+     * External document released at the counter: the applicant. $automatic: nobody released it within the set working
+     * days, so the system did; the applicant may not have claimed it yet and is told where to.
+     */
+    public function documentReleased(Document $document, bool $automatic = false): void
     {
-        $this->afterCommit(function () use ($document) {
-            $this->notifyApplicant($document, self::RELEASED, 'released',
-                "TrackNGo: Your document {$this->applicantRef($document)} has been released. Thank you for transacting with the City Government of Mati.");
+        $this->afterCommit(function () use ($document, $automatic) {
+            $this->notifyApplicant($document, self::RELEASED, 'released', $automatic
+                ? "TrackNGo: Your document {$this->applicantRef($document)} was approved and marked released. Not claimed yet? Get it at the Receiving Section, Mati City Hall."
+                : "TrackNGo: Your document {$this->applicantRef($document)} has been released. Thank you for transacting with the City Government of Mati.");
         });
     }
 

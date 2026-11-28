@@ -61,7 +61,11 @@ class ProfileController extends Controller
             'mobile_number' => \App\Rules\PhilippineMobileNumber::forAccount($user->id),
         ], \App\Rules\PhilippineMobileNumber::accountMessages());
 
+        // A changed mobile number or email was proven real with a code sent to it
+        $verifications = app(\App\Services\User\ContactVerificationService::class);
+        $verifications->ensureVerified($user, $validated, $user);
         $user->update($validated);
+        $verifications->consume($user, $validated);
 
         return back()->with('status', 'profile-updated');
     }

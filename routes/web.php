@@ -118,6 +118,10 @@ Route::middleware(['auth', 'active'])->group(function () {
     // Document PIN asked before downloads / exports
     Route::put('/profile/document-pin', [\App\Http\Controllers\ProfileController::class, 'updateDocumentPin'])->name('profile.documentPin');
 
+    // One-time codes that prove an account's mobile number / email are real before they are saved
+    Route::post('/contact-verification/send', [\App\Http\Controllers\ContactVerificationController::class, 'send'])->middleware('throttle:12,1')->name('contact-verification.send');
+    Route::post('/contact-verification/check', [\App\Http\Controllers\ContactVerificationController::class, 'check'])->middleware('throttle:30,1')->name('contact-verification.check');
+
     // Pages every processing role (Admin, Receiving, Department Head, Mayor, HR) has under its own prefix:
     // dashboard, its document list (DocumentListController::$listAction), archive, document page and modules
     $rolePages = function (string $listAction, string $archiveRole, string $documentView) {
@@ -204,6 +208,9 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::post('/system/holidays/national', [\App\Http\Controllers\Admin\SystemConfigurationController::class, 'loadNationalHolidays']);
         Route::put('/system/holidays/{id}', [\App\Http\Controllers\Admin\SystemConfigurationController::class, 'updateHoliday'])->whereNumber('id');
         Route::delete('/system/holidays/{id}', [\App\Http\Controllers\Admin\SystemConfigurationController::class, 'destroyHoliday'])->whereNumber('id');
+        // Settings: SMS / email notification power switches and the automatic release of approved documents
+        Route::post('/system/notifications', [\App\Http\Controllers\Admin\SystemConfigurationController::class, 'toggleNotifications']);
+        Route::put('/system/auto-release', [\App\Http\Controllers\Admin\SystemConfigurationController::class, 'updateAutoRelease']);
 
         // User Accounts → OIC Designations (LGC Sec. 46)
         Route::get('/oic', [\App\Http\Controllers\Admin\OicDesignationController::class, 'index']);

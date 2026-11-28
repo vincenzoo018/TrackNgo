@@ -1,6 +1,8 @@
 import { Head, Link, useForm } from '@inertiajs/react';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
 import { EmployeeFormFields, EmployeeFieldValues, pinFieldsShown, validateEmployee } from '@/components/EmployeeFormFields';
+import { VERIFY_FIRST, needsVerification } from '@/components/trackngo/ContactVerifier';
+import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
 import { isSignaturePadEmpty, signaturePadDataUrl } from '@/lib/signature-pad';
 import { Save, Eraser, ChevronRight, Home } from 'lucide-react';
 import { useState, useRef } from 'react';
@@ -29,6 +31,11 @@ export default function Create({ dbDepartments, dbRoles }: Props) {
         signature: '',
     });
     const errors = formErrors as Record<string, string | undefined>;
+    const [verified, setVerified] = useState<VerifiedContacts>({ email: null, mobile: null });
+    const markVerified = (channel: VerifyChannel, value: string) => {
+        setVerified(current => ({ ...current, [channel]: value }));
+        clearErrors(channel === 'email' ? 'email' : 'mobile_number');
+    };
     // Editing a field clears its message (the PIN and its confirmation share one)
     const updateField = (field: keyof EmployeeFieldValues, value: string) => {
         setData(field, value);
@@ -47,6 +54,14 @@ export default function Create({ dbDepartments, dbRoles }: Props) {
         // Every field is checked before anything is sent, so the messages below say exactly what to fix
         clearErrors();
         const found = validateEmployee(data, { roles: dbRoles, pinMode: 'register', passwordRequired: true });
+        if (!found.email && needsVerification('email', data.email, null, verified)) {
+            found.email = VERIFY_FIRST.email;
+        }
+
+        if (!found.mobile_number && needsVerification('mobile', data.mobile_number, null, verified)) {
+            found.mobile_number = VERIFY_FIRST.mobile;
+        }
+
         const noSignature = isSignaturePadEmpty(signatureRef.current);
         setSignatureError(noSignature ? 'Signature is required for new employees.' : '');
         if (Object.keys(found).length > 0 || noSignature) {
@@ -109,6 +124,7 @@ export default function Create({ dbDepartments, dbRoles }: Props) {
                         roles={dbRoles}
                         passwordPlaceholder="Set login password"
                         pinMode="register"
+                        verification={{ verified, onVerified: markVerified }}
                     />
 
                     <div className="space-y-3">

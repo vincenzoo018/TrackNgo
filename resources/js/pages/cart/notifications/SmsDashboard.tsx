@@ -12,6 +12,8 @@ type SmsStatus = {
     dryRun: boolean;
     /** True while SMS_ENABLED=false or SMS_DRY_RUN=true: nothing reaches Semaphore */
     simulating: boolean;
+    /** The Administrator's power switch (System Configuration) */
+    switchedOn: boolean;
     apiKeyConfigured: boolean;
     senderName: string | null;
     creditBalance: number | null;
@@ -23,13 +25,15 @@ type Props = {
 };
 
 const WAITING = ['queued', 'sending', 'pending'];
-const NOT_SENT = ['skipped', 'invalid_number'];
+const NOT_SENT = ['skipped', 'invalid_number', 'disabled'];
 
 const TYPE_LABELS: Record<string, string> = {
     document_completed: 'Completed',
     ready_for_pickup: 'Ready for pickup',
     document_released: 'Released',
     arta_escalation: 'Overdue notice',
+    processing_extended: 'Extension',
+    verification_code: 'Verification code',
     test: 'Test',
 };
 
@@ -92,6 +96,7 @@ export default function CartSmsDashboard({ smsLogs = [], smsStatus }: Props) {
                 {smsStatus && (
                     <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-[var(--tng-slate-200)] bg-white px-4 py-3 text-[13px] text-slate-600">
                         <span>SMS Provider: <span className="font-semibold text-slate-800">{smsStatus.provider}</span></span>
+                        <span>Power: <YesNo value={smsStatus.switchedOn} /></span>
                         <span>SMS Enabled: <YesNo value={smsStatus.enabled} /></span>
                         <span>Dry Run: <YesNo value={smsStatus.dryRun} /></span>
                         <span>

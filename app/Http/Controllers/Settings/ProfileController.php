@@ -30,6 +30,8 @@ class ProfileController extends Controller
      */
     public function update(ProfileUpdateRequest $request): RedirectResponse
     {
+        // A changed email must be proven real first (the TrackNGo profile page sends the code)
+        app(\App\Services\User\ContactVerificationService::class)->ensureVerified($request->user(), ['email' => $request->validated('email')], $request->user());
         $request->user()->fill($request->validated());
 
         if ($request->user()->isDirty('email')) {

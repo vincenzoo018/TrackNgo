@@ -58,7 +58,7 @@ class EmailDashboardController extends Controller
 
         return match ($email->status) {
             EmailNotification::QUEUED   => back()->with('success', 'Email queued again for ' . EmailAddress::mask($email->recipient_email) . '.'),
-            EmailNotification::DEFERRED => back()->with('success', 'Email deferred: the daily cap is reached. It will be sent when the cap allows.'),
+            EmailNotification::DEFERRED => back()->with('success', "Email deferred: the mail provider's sending limit is reached. It will be sent when it allows."),
             default                     => back()->with('error', (string) $email->error_message),
         };
     }

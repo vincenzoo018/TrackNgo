@@ -4,13 +4,12 @@ namespace App\Services;
 
 use App\Models\Document;
 use App\Models\SmsNotification;
+use App\Models\SystemSetting;
 use App\Support\PhilippineMobile;
-use Carbon\CarbonInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -24,18 +23,31 @@ use function Illuminate\Support\defer;
  * The only place TrackNGo talks to Semaphore. Every SMS goes through notify(), which enforces, in order:
  *   1. idempotency: one SMS per event_key, ever (a repeated event, page refresh or scheduler run is ignored)
  *   2. a valid Philippine mobile number
- *   3. safety limits: per day overall, per recipient per day, per document (config/services.php "sms")
- *   4. the switches: SMS_ENABLED=false or SMS_DRY_RUN=true only log a "simulated" SMS
- * and records the outcome in sms_notifications. Real sends happen after the response (or command) has
- * finished, retry with backoff up to SMS_MAX_ATTEMPTS on the same record, and never throw: an SMS
- * problem must not stop the document workflow that triggered it.
+ *   3. the loop guard: a burst of texts about one document to one number is stopped (a bug, never normal use)
+ *   4. the switches: SMS_ENABLED=false or SMS_DRY_RUN=true only log a "simulated" SMS; the Administrator's power
+ *      switch (System Configuration) records it as "disabled"
+ * and records the outcome in sms_notifications. There is no daily quota: each SMS goes out right after the response
+ * (or command) has finished, paced below Semaphore's per-minute limit, retries with backoff up to SMS_MAX_ATTEMPTS on
+ * the same record, and never throws: an SMS problem must not stop the document workflow that triggered it.
+ * Verification codes (sendVerificationCode) skip the power switch and go through Semaphore's OTP route.
  */
 class SmsService
 {
     /** Our own ceiling, below Semaphore's 120 message calls per minute */
     private const API_CALLS_PER_MINUTE = 100;
 
+    /** Loop guard: at most this many texts about one document to one number ... */
+    private const LOOP_GUARD_MAX = 5;
+
+    /** ... within this many minutes */
+    private const LOOP_GUARD_MINUTES = 10;
+
     private const MAX_LENGTH = 160;
+
+    /** notification_type of a verification code (an account's mobile number being checked) */
+    public const VERIFICATION = 'verification_code';
+
+    private const SWITCHED_OFF = 'SMS notifications are switched off in System Configuration.';
 
     private const BALANCE_CACHE_KEY = 'semaphore:credit-balance';
 
@@ -66,6 +78,12 @@ class SmsService
         return !config('services.sms.enabled') || (bool) config('services.sms.dry_run');
     }
 
+    /** The Administrator's power switch for document SMS (System Configuration) */
+    public function switchedOn(): bool
+    {
+        return SystemSetting::smsOn();
+    }
+
     /**
      * Try to deliver one queued SMS. Safe to call twice for the same record (only one call can claim it).
      */
@@ -83,6 +101,11 @@ class SmsService
             $sms = SmsNotification::findOrFail($id);
 
             // The switches are checked again at send time, so turning SMS off also stops anything still waiting
+            if (!$this->switchedOn() && $sms->notification_type !== self::VERIFICATION) {
+                $sms->update(['status' => SmsNotification::DISABLED, 'next_attempt_at' => null, 'error_message' => self::SWITCHED_OFF]);
+
+                return;
+            }
             if ($this->simulating()) {
                 $sms->update(['status' => SmsNotification::SIMULATED, 'simulation' => true, 'next_attempt_at' => null]);
 
@@ -173,12 +196,13 @@ class SmsService
         }
 
         $local = PhilippineMobile::normalize($number);
-        $limit = $local ? $this->limitReached($local, $document) : null;
+        $loop = $local ? $this->loopGuard($local, $document) : null;
         [$status, $error] = match (true) {
-            $local === null    => [SmsNotification::INVALID_NUMBER, 'No valid Philippine mobile number on file.'],
-            $limit !== null    => [SmsNotification::SKIPPED, $limit],
-            $this->simulating() => [SmsNotification::SIMULATED, null],
-            default            => [SmsNotification::QUEUED, null],
+            $local === null       => [SmsNotification::INVALID_NUMBER, 'No valid Philippine mobile number on file.'],
+            !$this->switchedOn()  => [SmsNotification::DISABLED, self::SWITCHED_OFF],
+            $loop !== null        => [SmsNotification::SKIPPED, $loop],
+            $this->simulating()   => [SmsNotification::SIMULATED, null],
+            default               => [SmsNotification::QUEUED, null],
         };
 
         try {
@@ -194,7 +218,7 @@ class SmsService
                 'provider'          => 'semaphore',
                 'status'            => $status,
                 'simulation'        => $status === SmsNotification::SIMULATED,
-                'next_attempt_at'   => $status === SmsNotification::QUEUED ? $this->nextSlotFor($local) : null,
+                'next_attempt_at'   => $status === SmsNotification::QUEUED ? now() : null,
                 'error_message'     => $error,
             ]);
         } catch (UniqueConstraintViolationException) {
@@ -206,50 +230,109 @@ class SmsService
             'sms_id' => $sms->id, 'type' => $type, 'document_id' => $sms->document_id, 'user_id' => $userId, 'status' => $status,
         ]);
 
-        if ($status === SmsNotification::QUEUED && $sms->next_attempt_at->lte(now())) {
-            // After the response / command has finished, so the user never waits on Semaphore
+        if ($status === SmsNotification::QUEUED) {
+            // Right after the response / command has finished, so the user never waits on Semaphore
             defer(fn () => $this->attempt($sms->id), 'sms:' . $sms->id);
         }
 
         return $sms;
     }
 
-    /** Reason the SMS must not be sent because a safety limit is reached, or null. */
-    private function limitReached(string $local, ?Document $document): ?string
+    /**
+     * Loop protection instead of a daily quota: normal work never texts one number about one document more than a
+     * handful of times in a few minutes, so a burst like that can only be a fault (an action repeating itself).
+     */
+    private function loopGuard(string $local, ?Document $document): ?string
     {
-        $counted = SmsNotification::whereIn('status', SmsNotification::COUNTED_STATUSES);
-        $today = now()->startOfDay();
+        if (!$document) {
+            return null;
+        }
+        $recent = SmsNotification::where('mobile_number', $local)
+            ->where('document_id', $document->document_id)
+            ->whereIn('status', SmsNotification::COUNTED_STATUSES)
+            ->where('created_at', '>=', now()->subMinutes(self::LOOP_GUARD_MINUTES))
+            ->count();
 
-        $perDay = (int) config('services.sms.max_per_day');
-        if ((clone $counted)->where('created_at', '>=', $today)->count() >= $perDay) {
-            return "Daily SMS limit of {$perDay} reached (SMS_MAX_PER_DAY).";
-        }
-        $perRecipient = (int) config('services.sms.max_per_user_per_day');
-        if ((clone $counted)->where('mobile_number', $local)->where('created_at', '>=', $today)->count() >= $perRecipient) {
-            return "This number already reached {$perRecipient} SMS today (SMS_MAX_PER_USER_PER_DAY).";
-        }
-        $perDocument = (int) config('services.sms.max_per_document');
-        if ($document && (clone $counted)->where('document_id', $document->document_id)->count() >= $perDocument) {
-            return "This document already reached {$perDocument} SMS (SMS_MAX_PER_DOCUMENT).";
-        }
-
-        return null;
+        return $recent >= self::LOOP_GUARD_MAX
+            ? 'Loop guard: ' . self::LOOP_GUARD_MAX . ' texts about this document to this number within ' . self::LOOP_GUARD_MINUTES . ' minutes.'
+            : null;
     }
 
-    /** Messages to the same number are spaced at least SMS_MIN_INTERVAL_SECONDS apart. */
-    private function nextSlotFor(string $local): CarbonInterface
+    /**
+     * Send a verification code now (HR / the Administrator is waiting for it at the desk), through Semaphore's OTP
+     * route, which is not delayed behind regular traffic (2 credits per message). The power switch does not apply;
+     * SMS_ENABLED / SMS_DRY_RUN do: in simulation nothing is sent and the code is written to the application log.
+     * The log row in sms_notifications never shows the code.
+     *
+     * @return array{ok: bool, simulated: bool, code: ?string, error: ?string} code: the code Semaphore actually sent
+     */
+    public function sendVerificationCode(string $local, string $code, int $verificationId, int $send, ?int $userId = null): array
     {
-        $last = SmsNotification::where('mobile_number', $local)
-            ->whereIn('status', [SmsNotification::QUEUED, SmsNotification::SENDING, SmsNotification::PENDING, SmsNotification::SENT])
-            ->where('created_at', '>=', now()->subDay())
-            ->get(['sent_at', 'next_attempt_at', 'updated_at'])
-            ->map(fn (SmsNotification $s) => $s->sent_at ?? $s->next_attempt_at ?? $s->updated_at)
-            ->filter()
-            ->max();
+        $template = 'Your TrackNGo verification code is {otp}. It is valid for 10 minutes.';
+        $masked = str_replace('{otp}', '******', $template);
+        $record = fn (string $status, ?string $error = null, ?string $messageId = null) => SmsNotification::create([
+            'event_key'           => "verification:{$verificationId}:{$send}",
+            'notification_type'   => self::VERIFICATION,
+            'user_id'             => $userId,
+            'recipient_name'      => 'Verification code',
+            'mobile_number'       => $local,
+            'message'             => $masked,
+            'provider'            => 'semaphore',
+            'provider_message_id' => $messageId,
+            'status'              => $status,
+            'simulation'          => $status === SmsNotification::SIMULATED,
+            'attempts'            => $status === SmsNotification::SIMULATED ? 0 : 1,
+            'error_message'       => $error ? mb_substr($this->scrub($error), 0, 255) : null,
+            'sent_at'             => in_array($status, [SmsNotification::PENDING, SmsNotification::SENT], true) ? now() : null,
+        ]);
 
-        $earliest = $last ? Date::parse($last)->addSeconds((int) config('services.sms.min_interval_seconds')) : now();
+        try {
+            if ($this->simulating()) {
+                $record(SmsNotification::SIMULATED);
+                Log::info("SMS simulation: verification code {$code} for {$local}");
 
-        return $earliest->max(now());
+                return ['ok' => true, 'simulated' => true, 'code' => $code, 'error' => null];
+            }
+            if (!$this->apiKey()) {
+                $record(SmsNotification::FAILED, 'SEMAPHORE_API_KEY is not set.');
+
+                return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => 'SMS sending is not set up on the server.'];
+            }
+
+            $response = $this->http()->asForm()->post($this->baseUrl() . '/otp', array_filter([
+                'apikey'     => $this->apiKey(),
+                'number'     => PhilippineMobile::toInternational($local),
+                'message'    => $template,
+                'code'       => $code,
+                'sendername' => config('services.semaphore.sender_name') ?: null,
+            ]));
+            $accepted = $response->successful() ? ($response->json()[0] ?? null) : null;
+            if (!is_array($accepted) || empty($accepted['message_id'])) {
+                $reason = "Semaphore refused the code (HTTP {$response->status()}): " . $this->providerError($response);
+                $record(SmsNotification::FAILED, $reason);
+                Log::warning('Verification SMS failed', ['verification_id' => $verificationId, 'error' => $this->scrub($reason)]);
+
+                return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => 'The code could not be sent to this number. Check it and try again.'];
+            }
+
+            $record(strtolower((string) ($accepted['status'] ?? '')) === 'sent' ? SmsNotification::SENT : SmsNotification::PENDING, null, (string) $accepted['message_id']);
+            // Semaphore puts the code it sent in the reply (as a number, so a leading zero is lost); it is ours unless
+            // the route ignored the "code" field and made its own
+            $returned = $accepted['code'] ?? null;
+            $sentCode = is_numeric($returned) && (int) $returned !== (int) $code
+                ? str_pad((string) (int) $returned, strlen($code), '0', STR_PAD_LEFT)
+                : $code;
+
+            return ['ok' => true, 'simulated' => false, 'code' => $sentCode, 'error' => null];
+        } catch (ConnectionException $e) {
+            $record(SmsNotification::FAILED, 'Could not reach Semaphore: ' . $e->getMessage());
+
+            return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => 'The SMS service could not be reached. Try again in a moment.'];
+        } catch (Throwable $e) {
+            Log::error('Verification SMS crashed', ['verification_id' => $verificationId, 'error' => $this->scrub($e->getMessage())]);
+
+            return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => 'The code could not be sent. Try again in a moment.'];
+        }
     }
 
     private function deliver(SmsNotification $sms): void

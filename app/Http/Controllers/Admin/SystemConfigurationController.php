@@ -6,7 +6,10 @@ use App\Contracts\AuditTrailServiceInterface;
 use App\Http\Controllers\Controller;
 use App\Models\DocumentType;
 use App\Models\Holiday;
+use App\Models\SystemSetting;
 use App\Services\Calendar\WorkingDayCalendar;
+use App\Services\Email\EmailService;
+use App\Services\SmsService;
 use App\Support\PhilippineHolidays;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -38,7 +41,66 @@ class SystemConfigurationController extends Controller
             'year'          => $year,
             'years'         => Holiday::query()->distinct()->orderBy('year')->pluck('year')->push($year)->unique()->sort()->values(),
             'hasNationalList' => PhilippineHolidays::for($year) !== [],
+            'settings'      => [
+                'sms_on'            => SystemSetting::smsOn(),
+                'email_on'          => SystemSetting::emailOn(),
+                'auto_release_days' => SystemSetting::autoReleaseDays(),
+                'max_release_days'  => SystemSetting::MAX_AUTO_RELEASE_DAYS,
+                // The .env master switches: while these keep a channel in simulation, the power switch alone sends nothing
+                'sms_simulating'    => app(SmsService::class)->simulating(),
+                'email_configured'  => app(EmailService::class)->configured(),
+            ],
         ]);
+    }
+
+    /** The power switch of document SMS or email notifications (credits and maintenance) */
+    public function toggleNotifications(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'channel' => ['required', Rule::in(['sms', 'email'])],
+            'on'      => 'required|boolean',
+        ]);
+        $key = $data['channel'] === 'sms' ? SystemSetting::SMS_NOTIFICATIONS : SystemSetting::EMAIL_NOTIFICATIONS;
+        $label = $data['channel'] === 'sms' ? 'SMS' : 'Email';
+        $on = (bool) $data['on'];
+        SystemSetting::put($key, $on ? '1' : '0', $request->user());
+
+        $this->auditTrail->logUserAction(
+            "{$label} Notifications " . ($on ? 'On' : 'Off'),
+            "{$label} notifications switched " . ($on ? 'on' : 'off') . ' in System Configuration.',
+            $request->user(),
+            $request->ip()
+        );
+
+        return redirect()->back()->with('success', "{$label} notifications are now " . ($on ? 'on.' : 'off.'));
+    }
+
+    /** Working days an approved document may wait at Receiving before it is released automatically (0 = never) */
+    public function updateAutoRelease(Request $request): RedirectResponse
+    {
+        $days = (int) $request->validate([
+            'auto_release_days' => 'required|integer|min:0|max:' . SystemSetting::MAX_AUTO_RELEASE_DAYS,
+        ], [
+            'auto_release_days.max' => 'Use at most ' . SystemSetting::MAX_AUTO_RELEASE_DAYS . ' working days.',
+        ])['auto_release_days'];
+        $before = SystemSetting::autoReleaseDays();
+        SystemSetting::put(SystemSetting::AUTO_RELEASE_DAYS, (string) $days, $request->user());
+
+        $this->auditTrail->logUserAction(
+            'Auto-Release Changed',
+            "Automatic release changed from {$this->releaseLabel($before)} to {$this->releaseLabel($days)}.",
+            $request->user(),
+            $request->ip()
+        );
+
+        return redirect()->back()->with('success', $days > 0
+            ? "Approved documents are released automatically after {$this->releaseLabel($days)} at Receiving."
+            : 'Automatic release is off.');
+    }
+
+    private function releaseLabel(int $days): string
+    {
+        return $days > 0 ? "{$days} working day" . ($days === 1 ? '' : 's') : 'off';
     }
 
     public function storeType(Request $request): RedirectResponse

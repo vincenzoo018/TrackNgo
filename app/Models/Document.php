@@ -68,12 +68,14 @@ class Document extends Model
         'mayor_received_at',
         'mayor_action_due_date',
         'held_for_user_id',
+        'release_ready_at',
     ];
 
     protected $casts = [
         'date_filed' => 'datetime',
         'submitted_at' => 'datetime',
         'completed_at' => 'datetime',
+        'release_ready_at' => 'datetime',
         'arta_due_date' => DateOnly::class,
         'is_escalated' => 'boolean',
         'is_internal' => 'boolean',
@@ -85,6 +87,26 @@ class Document extends Model
         'mayor_received_at' => 'datetime',
         'mayor_action_due_date' => DateOnly::class,
     ];
+
+    /** Status of a document approved and waiting at Receiving for release to the applicant */
+    public const STATUS_APPROVED = 'approved';
+
+    protected static function booted(): void
+    {
+        // The auto-release clock (AutoReleaseService) starts whenever a document becomes ready for release, however
+        // it got there, and stops when it leaves that state (released, returned for correction, ...)
+        static::saving(function (Document $document) {
+            if (!$document->isDirty('status')) {
+                return;
+            }
+            $ready = strtolower((string) $document->status) === self::STATUS_APPROVED;
+            if ($ready && strtolower((string) $document->getOriginal('status')) !== self::STATUS_APPROVED) {
+                $document->release_ready_at = now();
+            } elseif (!$ready) {
+                $document->release_ready_at = null;
+            }
+        });
+    }
 
     /** The stored signed copy carries every required signature (release / completion may rely on it). */
     public function hasFinalSignedCopy(): bool

@@ -54,6 +54,8 @@ class HandleInertiaRequests extends Middleware
             $oic = app(\App\Services\Oic\OicService::class);
             // Designations that started / ended today move the waiting documents (throttled; the scheduler also runs it)
             $oic->syncIfDue();
+            // Overdue notices, auto-release and notification retries keep running even if the server's cron is missing
+            app(\App\Services\BackgroundTasks::class)->runIfSchedulerIsDown();
             $userData = [
                 'id'    => $user->id,
                 'name'  => $user->name,

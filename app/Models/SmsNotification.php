@@ -27,6 +27,8 @@ class SmsNotification extends Model
     public const SKIPPED = 'skipped';
     /** The recipient has no valid Philippine mobile number on file */
     public const INVALID_NUMBER = 'invalid_number';
+    /** The Administrator switched document SMS off (System Configuration): not sent, no credits used */
+    public const DISABLED = 'disabled';
 
     /** Statuses that represent a message that was (or would have been) sent; these count toward the limits */
     public const COUNTED_STATUSES = [self::QUEUED, self::SENDING, self::PENDING, self::SENT, self::FAILED, self::REFUNDED, self::SIMULATED];

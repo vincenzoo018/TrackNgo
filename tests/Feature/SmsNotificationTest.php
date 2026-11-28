@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\ArtaEscalation;
+use App\Models\AuditTrail;
 use App\Models\Department;
 use App\Models\Document;
 use App\Models\DocumentClient;
@@ -10,6 +11,7 @@ use App\Models\DocumentType;
 use App\Models\Role;
 use App\Models\SmsNotification;
 use App\Models\SystemNotification;
+use App\Models\SystemSetting;
 use App\Models\User;
 use App\Services\Cart\ArtaMonitor;
 use App\Services\Sms\DocumentSmsNotifier;
@@ -56,10 +58,6 @@ class SmsNotificationTest extends TestCase
             'services.semaphore.sender_name' => null,
             'services.sms.enabled'           => false,
             'services.sms.dry_run'           => true,
-            'services.sms.max_per_user_per_day' => 10,
-            'services.sms.max_per_document' => 10,
-            'services.sms.min_interval_seconds' => 60,
-            'services.sms.max_per_day'      => 200,
             'services.sms.max_attempts'     => 3,
         ]);
 
@@ -276,12 +274,12 @@ class SmsNotificationTest extends TestCase
 
         $this->assertSame(1, SmsNotification::where('document_id', $doc->document_id)->where('notification_type', DocumentSmsNotifier::RELEASED)->count());
 
-        // The release SMS waits SMS_MIN_INTERVAL_SECONDS after the pickup SMS to the same number
-        Http::assertSentCount(1);
+        // Both went out right away (no spacing between texts to one number), and never more
+        Http::assertSentCount(2);
         $this->travel(61)->seconds();
         app(SmsService::class)->sendDue();
         app(SmsService::class)->sendDue();
-        Http::assertSentCount(2); // ready for pickup + released, never more
+        Http::assertSentCount(2); // ready for pickup + released
     }
 
     public function test_a_duplicate_send_job_cannot_send_twice(): void
@@ -338,37 +336,68 @@ class SmsNotificationTest extends TestCase
         $this->assertSame(2, SmsNotification::where('document_id', $doc->document_id)->count());
     }
 
-    public function test_safety_limits_stop_bulk_sends(): void
+    public function test_there_is_no_daily_quota_but_the_loop_guard_stops_runaway_repeats(): void
     {
-        config(['services.sms.max_per_user_per_day' => 2, 'services.sms.min_interval_seconds' => 0]);
         $sms = app(SmsService::class);
 
-        foreach (range(1, 5) as $i) {
-            $sms->notify('test', "loop:{$i}", '09175550123', 'Loop', 'TrackNGo: loop check');
+        // A busy day: hundreds of texts, many to the same person, all go out
+        foreach (range(1, 250) as $i) {
+            $sms->notify('test', "busy:{$i}", $i % 2 ? '09175550123' : '09185550123', 'Busy', 'TrackNGo: busy day');
         }
+        $this->assertSame(250, SmsNotification::where('status', 'simulated')->count());
 
-        $this->assertSame(2, SmsNotification::where('status', 'simulated')->count());
+        // The same document texted to the same number again and again within minutes can only be a fault
+        $doc = $this->externalDocument();
+        foreach (range(1, 8) as $i) {
+            $sms->notify('test', "loop:{$i}", '09175550123', 'Loop', 'TrackNGo: loop check', $doc);
+        }
+        $this->assertSame(5, SmsNotification::where('document_id', $doc->document_id)->where('status', 'simulated')->count());
         $this->assertSame(3, SmsNotification::where('status', 'skipped')->count());
-        $this->assertStringContainsString('SMS_MAX_PER_USER_PER_DAY', SmsNotification::where('status', 'skipped')->first()->error_message);
+        $this->assertStringContainsString('Loop guard', SmsNotification::where('status', 'skipped')->first()->error_message);
     }
 
-    public function test_messages_to_the_same_number_are_spaced_out(): void
+    public function test_texts_to_the_same_number_go_out_right_away(): void
     {
         $this->live();
         Http::fake($this->accepted());
         $sms = app(SmsService::class);
 
-        $first = $sms->notify('test', 'space:1', '09175550123', 'A', 'TrackNGo: first');
-        $second = $sms->notify('test', 'space:2', '09175550123', 'A', 'TrackNGo: second');
+        $first = $sms->notify('test', 'now:1', '09175550123', 'A', 'TrackNGo: first');
+        $second = $sms->notify('test', 'now:2', '09175550123', 'A', 'TrackNGo: second');
 
-        $this->assertSame('pending', $first->refresh()->status);
-        $this->assertSame('queued', $second->refresh()->status);
-        Http::assertSentCount(1);
-
-        $this->travel(61)->seconds();
-        $sms->sendDue();
-        $this->assertSame('pending', $second->refresh()->status);
+        $this->assertSame(['pending', 'pending'], [$first->refresh()->status, $second->refresh()->status]);
         Http::assertSentCount(2);
+    }
+
+    public function test_the_admin_power_switch_turns_document_sms_off_and_on(): void
+    {
+        $this->live();
+        Http::fake($this->accepted());
+        $admin = $this->makeUser('Ada', 'Admin', $this->office, '09170000009');
+
+        $this->actingAs($admin)->post('/admin/system/notifications', ['channel' => 'sms', 'on' => false])->assertSessionHas('success');
+        $this->assertFalse(SystemSetting::smsOn());
+        $this->assertTrue(AuditTrail::where('action', 'SMS Notifications Off')->exists());
+
+        $doc = $this->externalDocument();
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/approve-route")->assertSessionHasNoErrors();
+        $off = SmsNotification::where('document_id', $doc->document_id)->sole();
+        $this->assertSame(SmsNotification::DISABLED, $off->status);
+        Http::assertNothingSent();
+
+        // Back on: the next event is texted (the one sent while off is not sent later)
+        $this->actingAs($admin)->post('/admin/system/notifications', ['channel' => 'sms', 'on' => true]);
+        $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/release")->assertSessionHasNoErrors();
+        Http::assertSentCount(1);
+        $this->assertSame(SmsNotification::DISABLED, $off->refresh()->status);
+
+        // Switched off while one is waiting: it is not sent either
+        $this->withDefer();
+        $waiting = app(SmsService::class)->notify('test', 'waiting', '09175550123', 'A', 'TrackNGo: waiting');
+        SystemSetting::put(SystemSetting::SMS_NOTIFICATIONS, '0');
+        app(SmsService::class)->attempt($waiting->id);
+        $this->assertSame(SmsNotification::DISABLED, $waiting->refresh()->status);
+        Http::assertSentCount(1);
     }
 
     // ── 9-10: events ────────────────────────────────────────────────────────────────────────────────
@@ -562,7 +591,7 @@ class SmsNotificationTest extends TestCase
         // Same number as Ricardo's account, typed in another format
         $this->post('/hr/employees', $payload + ['mobile_number' => '+639170000002'])->assertSessionHasErrors(['mobile_number' => 'This mobile number is already used by another account.']);
 
-        $this->post('/hr/employees', $payload + ['mobile_number' => '+63 918 765 4329'])->assertSessionHasNoErrors();
+        $this->post('/hr/employees', $this->withVerifiedContacts($hr, $payload + ['mobile_number' => '+63 918 765 4329']))->assertSessionHasNoErrors();
         $this->assertSame('09187654329', User::where('email', 'pedro@example.test')->value('mobile_number'));
     }
 

@@ -27,8 +27,6 @@ type Today = {
     queued: number;
     deferred: number;
     failed: number;
-    used: number;
-    cap: number;
 };
 
 type Props = {
@@ -160,12 +158,6 @@ export default function EmailDashboard({
                             {emailStatus.from}
                         </span>
                     </span>
-                    <span>
-                        Today:{' '}
-                        <span className="font-semibold text-slate-800">
-                            {today.used} / {today.cap}
-                        </span>
-                    </span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
@@ -178,13 +170,13 @@ export default function EmailDashboard({
                     <StatCard
                         title="Queued"
                         value={today.queued}
-                        sublabel="Waiting for the queue worker"
+                        sublabel="Sending or waiting to retry"
                         icon={Clock}
                     />
                     <StatCard
                         title="Deferred"
                         value={today.deferred}
-                        sublabel="Held by the daily cap"
+                        sublabel="Held by the mail provider's limit"
                         icon={Hourglass}
                     />
                     <StatCard

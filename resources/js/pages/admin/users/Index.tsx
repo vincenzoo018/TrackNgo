@@ -37,8 +37,11 @@ import {
 } from 'lucide-react';
 import { useState, useMemo } from 'react';
 import { roleNeedsPin } from '@/components/EmployeeFormFields';
+import type { ContactVerificationProps } from '@/components/EmployeeFormFields';
+import { ContactVerifier, VERIFY_FIRST, needsVerification } from '@/components/trackngo/ContactVerifier';
+import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
 import { DocumentPinFields, PIN_RULES_HINT } from '@/components/trackngo/DocumentPinFields';
-import { EMAIL_HINT, MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
+import { MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
 import TablePagination from '@/components/trackngo/TablePagination';
 import TabNavigation, { TabItem } from '@/components/trackngo/TabNavigation';
 import { StatCard } from '@/components/trackngo/StatCard';
@@ -616,6 +619,7 @@ function UserAccountFields({
     setShowPassword,
     pinMode,
     hasPin = false,
+    verification,
 }: {
     data: UserFormData;
     setData: (key: keyof UserFormData, value: string | number) => void;
@@ -629,6 +633,7 @@ function UserAccountFields({
     setShowPassword: (show: boolean) => void;
     pinMode: PinMode;
     hasPin?: boolean;
+    verification: ContactVerificationProps;
 }) {
     const placeholderClass = copy.examples ? ' placeholder:text-slate-400' : '';
     const inputClass = `w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none transition-all${placeholderClass} focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15`;
@@ -677,7 +682,7 @@ function UserAccountFields({
             {/* Section 2: Account Credentials */}
             <ModalSection title="Account Credentials" description={copy.credentialsDescription}>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <ModalField label="Email Address" required description={EMAIL_HINT} error={errors.email}>
+                    <ModalField label="Email Address" required error={errors.email}>
                         <input
                             type="email"
                             required
@@ -685,6 +690,14 @@ function UserAccountFields({
                             onChange={(e) => setData('email', e.target.value)}
                             placeholder={example('staff@maticity.gov.ph')}
                             className={inputClass}
+                        />
+                        <ContactVerifier
+                            channel="email"
+                            value={data.email}
+                            savedValue={verification.savedEmail}
+                            userId={verification.userId}
+                            verified={verification.verified}
+                            onVerified={verification.onVerified}
                         />
                     </ModalField>
 
@@ -796,6 +809,14 @@ function UserAccountFields({
                             placeholder="09171234567"
                             className={inputClass}
                         />
+                        <ContactVerifier
+                            channel="mobile"
+                            value={data.mobile_number}
+                            savedValue={verification.savedMobile}
+                            userId={verification.userId}
+                            verified={verification.verified}
+                            onVerified={verification.onVerified}
+                        />
                     </ModalField>
 
                     <ModalField label="Account Status" required>
@@ -828,7 +849,7 @@ function CreateUserModal({
     departments: DepartmentItem[];
     roles: RoleItem[];
 }) {
-    const { data, setData, post, processing, errors, reset } = useForm({
+    const { data, setData, post, processing, errors, reset, setError, clearErrors } = useForm({
         first_name: '',
         middle_name: '',
         last_name: '',
@@ -843,12 +864,27 @@ function CreateUserModal({
     });
 
     const [showPassword, setShowPassword] = useState(false);
+    // The mobile number and email confirmed with a code (the server checks it again)
+    const [verified, setVerified] = useState<VerifiedContacts>({ email: null, mobile: null });
+    const markVerified = (channel: VerifyChannel, value: string) => {
+        setVerified(current => ({ ...current, [channel]: value }));
+        clearErrors(channel === 'email' ? 'email' : 'mobile_number');
+    };
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
+        const unverified = {
+            ...(needsVerification('email', data.email, null, verified) ? { email: VERIFY_FIRST.email } : {}),
+            ...(needsVerification('mobile', data.mobile_number, null, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
+        };
+        if (Object.keys(unverified).length > 0) {
+            setError(unverified);
+            return;
+        }
         post('/admin/users', {
             onSuccess: () => {
                 reset();
+                setVerified({ email: null, mobile: null });
                 onClose();
             },
         });
@@ -883,6 +919,7 @@ function CreateUserModal({
                 showPassword={showPassword}
                 setShowPassword={setShowPassword}
                 pinMode="register"
+                verification={{ verified, onVerified: markVerified }}
                 copy={{
                     nameDescription: 'Enter the legal employee name for official records and audit trails.',
                     credentialsDescription: 'Authentication credentials used by the staff member to log in.',
@@ -915,7 +952,7 @@ function EditUserModal({
     roles: RoleItem[];
     isHr?: boolean;
 }) {
-    const { data, setData, put, processing, errors } = useForm({
+    const { data, setData, put, processing, errors, setError, clearErrors } = useForm({
         first_name: user.first_name || '',
         middle_name: user.middle_name || '',
         last_name: user.last_name || '',
@@ -933,9 +970,23 @@ function EditUserModal({
     const [showPassword, setShowPassword] = useState(false);
     // Their own PIN is changed in Profile Settings (with the current one), not here
     const isOwnAccount = String(usePage<any>().props.auth?.user?.id) === String(user.id);
+    // A changed mobile number or email is confirmed with a code before it is saved
+    const [verified, setVerified] = useState<VerifiedContacts>({ email: null, mobile: null });
+    const markVerified = (channel: VerifyChannel, value: string) => {
+        setVerified(current => ({ ...current, [channel]: value }));
+        clearErrors(channel === 'email' ? 'email' : 'mobile_number');
+    };
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
+        const unverified = {
+            ...(needsVerification('email', data.email, user.email, verified) ? { email: VERIFY_FIRST.email } : {}),
+            ...(needsVerification('mobile', data.mobile_number, user.mobile_number, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
+        };
+        if (Object.keys(unverified).length > 0) {
+            setError(unverified);
+            return;
+        }
         const targetUrl = isHr ? `/hr/users/${user.id}` : `/admin/users/${user.id}`;
         put(targetUrl, {
             onSuccess: () => {
@@ -975,6 +1026,7 @@ function EditUserModal({
                 lockedRoleName={isHr ? (user.role?.role_name || 'Assigned Role') : undefined}
                 pinMode={isOwnAccount ? 'hidden' : 'reset'}
                 hasPin={Boolean(user.has_document_pin)}
+                verification={{ verified, onVerified: markVerified, savedEmail: user.email, savedMobile: user.mobile_number, userId: user.id }}
                 copy={{
                     nameDescription: "Update the employee's official name.",
                     credentialsDescription: 'Official email and security credentials. Leave password blank to retain current.',

@@ -143,14 +143,14 @@ class DocumentPinTest extends TestCase
             ->assertSessionHasErrors('document_pin');
         $this->assertNull(User::where('email', 'pedro@example.test')->first());
 
-        $this->post('/hr/employees', $this->newEmployee('Department Head', ['document_pin' => '480516', 'document_pin_confirmation' => '480516']))
+        $this->post('/hr/employees', $this->withVerifiedContacts($hr, $this->newEmployee('Department Head', ['document_pin' => '480516', 'document_pin_confirmation' => '480516'])))
             ->assertSessionHasNoErrors();
         $pedro = User::where('email', 'pedro@example.test')->sole();
         $this->assertTrue(Hash::check('480516', $pedro->document_pin));
         $this->assertSame("HR Ana Staff set the document PIN of {$pedro->name}.", AuditTrail::where('action', 'Document PIN Set')->sole()->description);
 
         // CART only monitors: no PIN needed
-        $this->post('/hr/employees', $this->newEmployee('CART', ['email' => 'monitor@example.test']))->assertSessionHasNoErrors();
+        $this->post('/hr/employees', $this->withVerifiedContacts($hr, $this->newEmployee('CART', ['email' => 'monitor@example.test'])))->assertSessionHasNoErrors();
         $this->assertNull(User::where('email', 'monitor@example.test')->sole()->document_pin);
     }
 
@@ -182,7 +182,7 @@ class DocumentPinTest extends TestCase
 
         // Admin registrations need it too
         $this->post('/admin/users', $this->newEmployee('Mayor', ['email' => 'vice@example.test']))->assertSessionHasErrors('document_pin');
-        $this->post('/admin/users', $this->newEmployee('Mayor', ['email' => 'vice@example.test', 'document_pin' => '480516', 'document_pin_confirmation' => '480516']))
+        $this->post('/admin/users', $this->withVerifiedContacts($admin, $this->newEmployee('Mayor', ['email' => 'vice@example.test', 'document_pin' => '480516', 'document_pin_confirmation' => '480516'])))
             ->assertSessionHasNoErrors();
         $this->assertTrue(User::where('email', 'vice@example.test')->sole()->has_document_pin);
     }

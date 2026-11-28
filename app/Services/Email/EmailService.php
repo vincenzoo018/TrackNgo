@@ -7,6 +7,7 @@ use App\Mail\DocumentNotificationMail;
 use App\Models\Document;
 use App\Models\DocumentClient;
 use App\Models\EmailNotification;
+use App\Models\SystemSetting;
 use App\Models\User;
 use App\Support\EmailAddress;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -18,19 +19,29 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Throwable;
 
+use function Illuminate\Support\defer;
+
 /**
  * The only place TrackNGo sends email. Every email goes through notify(), which enforces, in order:
  *   1. idempotency: one email per event_key, ever (a repeated action, a retried job or another scheduler run is ignored)
- *   2. the switch: TRACKNGO_EMAIL_ENABLED=false records the event as "disabled" and sends nothing
+ *   2. the switches: TRACKNGO_EMAIL_ENABLED=false, or the Administrator's power switch (System Configuration) turned
+ *      off, records the event as "disabled" and sends nothing
  *   3. a well-formed address that is not on a placeholder domain (TRACKNGO_EMAIL_BLOCKED_DOMAINS)
- *   4. limits: per recipient per day (skipped) and the daily cap (deferred until the cap allows, never dropped)
- * and records the outcome in email_notifications. Sending happens in a queued job (SendEmailNotification) after the
- * transaction commits, so the workflow never waits on the mail server. Temporary failures are retried with backoff
- * up to TRACKNGO_EMAIL_MAX_ATTEMPTS; permanent ones (refused recipient, wrong SMTP login) are not. Nothing here
- * throws into the workflow: an email problem must not stop the document action that triggered it.
+ *   4. the loop guard: a burst of emails about one document to one address is stopped (a bug, never normal use)
+ * and records the outcome in email_notifications. There is no daily quota: each email is sent right after the
+ * transaction commits and the response (or command) has finished, so the workflow never waits on the mail server and
+ * the recipient gets it within seconds. Temporary failures are retried by the queue (SendEmailNotification) with
+ * backoff up to TRACKNGO_EMAIL_MAX_ATTEMPTS; permanent ones (refused recipient, wrong SMTP login) are not; the
+ * provider's own daily limit holds mail back instead of losing it. Nothing here throws into the workflow.
  */
 class EmailService
 {
+    /** Loop guard: at most this many emails about one document to one address ... */
+    private const LOOP_GUARD_MAX = 5;
+
+    /** ... within this many minutes */
+    private const LOOP_GUARD_MINUTES = 10;
+
     /** Minutes to wait before retry n after a temporary failure (timeout, network error, 4xx reply) */
     private const BACKOFF_MINUTES = [1 => 1, 2 => 5, 3 => 15];
 
@@ -66,9 +77,44 @@ class EmailService
         }
     }
 
+    /** Document emails go out: TRACKNGO_EMAIL_ENABLED and the Administrator's power switch are both on */
     public function enabled(): bool
     {
+        return $this->configured() && $this->switchedOn();
+    }
+
+    /** TRACKNGO_EMAIL_ENABLED (.env): off means no email of any kind leaves the server */
+    public function configured(): bool
+    {
         return (bool) config('services.email.enabled');
+    }
+
+    /** The Administrator's power switch for document emails (System Configuration) */
+    public function switchedOn(): bool
+    {
+        return SystemSetting::emailOn();
+    }
+
+    /** Why document emails are off, for the log row and the dashboard */
+    public function offReason(): string
+    {
+        return $this->configured()
+            ? 'Email notifications are switched off in System Configuration.'
+            : 'Email notifications are turned off (TRACKNGO_EMAIL_ENABLED=false).';
+    }
+
+    /** Placeholder domains of demo accounts (and their subdomains) are never emailed */
+    public function blocked(string $address): bool
+    {
+        $domain = EmailAddress::domain($address);
+
+        foreach ((array) config('services.email.blocked_domains', []) as $blocked) {
+            if ($domain === $blocked || str_ends_with($domain, '.' . $blocked)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** An SMTP mailer needs its host, username and password; the log and array mailers need nothing. */
@@ -99,7 +145,7 @@ class EmailService
 
             // Checked again at send time, so turning email off also stops anything still waiting
             if (!$this->enabled()) {
-                $email->update(['status' => EmailNotification::DISABLED, 'error_message' => 'Email notifications were turned off before this was sent.']);
+                $email->update(['status' => EmailNotification::DISABLED, 'error_message' => 'Turned off before it was sent. ' . $this->offReason()]);
 
                 return null;
             }
@@ -119,8 +165,9 @@ class EmailService
     }
 
     /**
-     * Run every minute by `email:send-pending`: deferred emails go out as the daily cap allows (oldest first), and a
-     * send interrupted half-way is marked failed rather than resent, because it may already have been delivered.
+     * Run every minute by `email:send-pending`: emails held back by the provider's sending limit go out once its wait
+     * is over (oldest first), emails whose after-response send never ran (the process stopped) are handed to the
+     * queue, and a send interrupted half-way is marked failed rather than resent, because it may already have arrived.
      */
     public function sendDeferred(): int
     {
@@ -132,15 +179,29 @@ class EmailService
                 'updated_at'    => now(),
             ]);
 
-        $room = $this->maxPerDay() - $this->usedToday();
-        if (!$this->enabled() || $room <= 0) {
+        if (!$this->enabled()) {
             return 0;
         }
+
+        // A first attempt that should have run right after its request but did not (no retry was ever scheduled)
+        EmailNotification::where('status', EmailNotification::QUEUED)
+            ->where('attempts', 0)
+            ->whereNull('next_attempt_at')
+            ->where('updated_at', '<', now()->subMinutes(2))
+            ->orderBy('id')
+            ->limit(self::RELEASE_BATCH)
+            ->pluck('id')
+            ->each(function (int $id) {
+                if (EmailNotification::whereKey($id)->where('status', EmailNotification::QUEUED)->where('attempts', 0)->whereNull('next_attempt_at')
+                    ->update(['next_attempt_at' => now(), 'updated_at' => now()]) === 1) {
+                    SendEmailNotification::dispatch($id);
+                }
+            });
 
         $ids = EmailNotification::where('status', EmailNotification::DEFERRED)
             ->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))
             ->orderBy('id')
-            ->limit(min($room, self::RELEASE_BATCH))
+            ->limit(self::RELEASE_BATCH)
             ->pluck('id');
 
         $released = 0;
@@ -166,7 +227,7 @@ class EmailService
             throw ValidationException::withMessages(['email' => 'Only failed, skipped or invalid-address emails can be retried.']);
         }
         if (!$this->enabled()) {
-            throw ValidationException::withMessages(['email' => 'Email notifications are turned off (TRACKNGO_EMAIL_ENABLED=false).']);
+            throw ValidationException::withMessages(['email' => $this->offReason()]);
         }
 
         $onFile = $this->addressOnFile($email);
@@ -174,7 +235,6 @@ class EmailService
         [$status, $error] = match (true) {
             $address === null        => [EmailNotification::INVALID_EMAIL, 'Still no valid email address on file. Correct it first, then retry.'],
             $this->blocked($address) => [EmailNotification::SKIPPED, $this->blockedMessage()],
-            $this->capReached()      => [EmailNotification::DEFERRED, $this->capMessage()],
             default                  => [EmailNotification::QUEUED, null],
         };
 
@@ -188,7 +248,7 @@ class EmailService
         Log::info('Email retried by an administrator', ['email_id' => $email->id, 'status' => $status]);
 
         if ($status === EmailNotification::QUEUED) {
-            SendEmailNotification::dispatch($email->id)->afterCommit();
+            $this->sendSoon($email->id);
         }
 
         return $email;
@@ -202,7 +262,7 @@ class EmailService
             ->update(['status' => EmailNotification::FAILED, 'error_message' => mb_substr($this->scrub($reason), 0, 255), 'updated_at' => now()]);
     }
 
-    /** @return array{sent: int, queued: int, deferred: int, failed: int, used: int, cap: int} Today's numbers for the dashboard */
+    /** @return array{sent: int, queued: int, deferred: int, failed: int} Today's numbers for the dashboard */
     public function todaySummary(): array
     {
         $today = now()->startOfDay();
@@ -213,9 +273,22 @@ class EmailService
             'deferred' => EmailNotification::where('status', EmailNotification::DEFERRED)->count(),
             'failed'   => EmailNotification::whereIn('status', [EmailNotification::FAILED, EmailNotification::INVALID_EMAIL])
                 ->where('updated_at', '>=', $today)->count(),
-            'used'     => $this->usedToday(),
-            'cap'      => $this->maxPerDay(),
         ];
+    }
+
+    /**
+     * The first attempt runs once the workflow's transaction has committed and the response (or command) has
+     * finished: the recipient gets it within seconds and nobody waits on the mail server. Only a retry after a
+     * temporary failure goes through the queue, with its backoff.
+     */
+    private function sendSoon(int $id): void
+    {
+        DB::afterCommit(fn () => defer(function () use ($id) {
+            $retryIn = $this->attempt($id);
+            if ($retryIn !== null) {
+                SendEmailNotification::dispatch($id)->delay(now()->addSeconds($retryIn));
+            }
+        }, 'email:' . $id));
     }
 
     /** @param  array{lines: string[], action_url?: ?string, action_text?: ?string}  $content */
@@ -228,7 +301,7 @@ class EmailService
         }
 
         $normalized = EmailAddress::normalize($address);
-        [$status, $error] = $this->initialStatus($address, $normalized);
+        [$status, $error] = $this->initialStatus($address, $normalized, $document);
 
         try {
             $email = EmailNotification::create([
@@ -255,17 +328,17 @@ class EmailService
         ]);
 
         if ($status === EmailNotification::QUEUED) {
-            SendEmailNotification::dispatch($email->id)->afterCommit();
+            $this->sendSoon($email->id);
         }
 
         return $email;
     }
 
     /** @return array{0: string, 1: ?string} status and reason for a new email */
-    private function initialStatus(?string $address, ?string $normalized): array
+    private function initialStatus(?string $address, ?string $normalized, ?Document $document): array
     {
         if (!$this->enabled()) {
-            return [EmailNotification::DISABLED, 'Email notifications are turned off (TRACKNGO_EMAIL_ENABLED=false).'];
+            return [EmailNotification::DISABLED, $this->offReason()];
         }
         if ($normalized === null) {
             return [EmailNotification::INVALID_EMAIL, blank($address) ? 'No email address on file.' : 'The email address on file is not valid.'];
@@ -273,14 +346,31 @@ class EmailService
         if ($this->blocked($normalized)) {
             return [EmailNotification::SKIPPED, $this->blockedMessage()];
         }
-        if ($limit = $this->recipientLimitReached($normalized)) {
-            return [EmailNotification::SKIPPED, $limit];
-        }
-        if ($this->capReached()) {
-            return [EmailNotification::DEFERRED, $this->capMessage()];
+        if ($loop = $this->loopGuard($normalized, $document)) {
+            return [EmailNotification::SKIPPED, $loop];
         }
 
         return [EmailNotification::QUEUED, null];
+    }
+
+    /**
+     * Loop protection instead of a daily quota: normal work never emails one address about one document more than a
+     * handful of times in a few minutes, so a burst like that can only be a fault (an action repeating itself).
+     */
+    private function loopGuard(string $address, ?Document $document): ?string
+    {
+        if (!$document) {
+            return null;
+        }
+        $recent = EmailNotification::where('recipient_email', $address)
+            ->where('document_id', $document->document_id)
+            ->whereIn('status', [EmailNotification::QUEUED, EmailNotification::SENDING, EmailNotification::SENT, EmailNotification::FAILED, EmailNotification::DEFERRED])
+            ->where('created_at', '>=', now()->subMinutes(self::LOOP_GUARD_MINUTES))
+            ->count();
+
+        return $recent >= self::LOOP_GUARD_MAX
+            ? 'Loop guard: ' . self::LOOP_GUARD_MAX . ' emails about this document to this address within ' . self::LOOP_GUARD_MINUTES . ' minutes.'
+            : null;
     }
 
     private function deliver(EmailNotification $email): ?int
@@ -364,54 +454,6 @@ class EmailService
         ]);
     }
 
-    /** Emails that count toward today's cap: accepted or refused by the server today, and those waiting to go out */
-    private function usedToday(): int
-    {
-        $today = now()->startOfDay();
-
-        return EmailNotification::where(fn ($q) => $q
-            ->where(fn ($q) => $q->where('status', EmailNotification::SENT)->where('sent_at', '>=', $today))
-            ->orWhere(fn ($q) => $q->where('status', EmailNotification::FAILED)->where('attempts', '>', 0)->where('updated_at', '>=', $today))
-            ->orWhereIn('status', [EmailNotification::QUEUED, EmailNotification::SENDING])
-        )->count();
-    }
-
-    private function capReached(): bool
-    {
-        return $this->usedToday() >= $this->maxPerDay();
-    }
-
-    private function capMessage(): string
-    {
-        return "Daily email cap of {$this->maxPerDay()} reached (TRACKNGO_EMAIL_MAX_PER_DAY); it will be sent when the cap allows.";
-    }
-
-    /** Reason an address must not get another email today (loop / bulk-send protection), or null */
-    private function recipientLimitReached(string $address): ?string
-    {
-        $limit = (int) config('services.email.max_per_recipient_per_day');
-        $today = EmailNotification::where('recipient_email', $address)
-            ->where('created_at', '>=', now()->startOfDay())
-            ->whereIn('status', [EmailNotification::QUEUED, EmailNotification::SENDING, EmailNotification::SENT, EmailNotification::FAILED, EmailNotification::DEFERRED])
-            ->count();
-
-        return $today >= $limit ? "This address already reached {$limit} emails today (TRACKNGO_EMAIL_MAX_PER_RECIPIENT_PER_DAY)." : null;
-    }
-
-    /** Placeholder domains of demo accounts (and their subdomains) are never emailed */
-    private function blocked(string $address): bool
-    {
-        $domain = EmailAddress::domain($address);
-
-        foreach ((array) config('services.email.blocked_domains', []) as $blocked) {
-            if ($domain === $blocked || str_ends_with($domain, '.' . $blocked)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private function blockedMessage(): string
     {
         return 'Placeholder address domain (TRACKNGO_EMAIL_BLOCKED_DOMAINS); not sent.';
@@ -447,10 +489,5 @@ class EmailService
     private function maxAttempts(): int
     {
         return max(1, (int) config('services.email.max_attempts'));
-    }
-
-    private function maxPerDay(): int
-    {
-        return max(0, (int) config('services.email.max_per_day'));
     }
 }
