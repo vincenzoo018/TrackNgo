@@ -53,6 +53,11 @@ class Document extends Model
         'current_holder_id',
         'current_holder_department_id',
         'is_internal',
+        // Paper-only document (see App\Services\Document\PaperRoutingService)
+        'is_physical',
+        'paper_contents',
+        'paper_received_at',
+        'paper_received_by',
         'destination_department_id',
         'destination_user_id',
         'return_reason',
@@ -72,6 +77,8 @@ class Document extends Model
         'arta_due_date' => DateOnly::class,
         'is_escalated' => 'boolean',
         'is_internal' => 'boolean',
+        'is_physical' => 'boolean',
+        'paper_received_at' => 'datetime',
         'requires_signature' => 'boolean',
         'route_based' => 'boolean',
         'signed_copy_signatures' => 'integer',
@@ -232,6 +239,12 @@ class Document extends Model
     public function mayoralActions()
     {
         return $this->hasMany(MayoralAction::class, 'document_id', 'document_id')->orderBy('id');
+    }
+
+    /** Paper-only document: who scanned the paper in at its current stop (the holder, someone in their office or their OIC) */
+    public function paperReceiver()
+    {
+        return $this->belongsTo(User::class, 'paper_received_by', 'id');
     }
 
     /** The absent official an Officer-in-Charge holds the document for (LGC Sec. 46) */

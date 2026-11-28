@@ -51,7 +51,8 @@ class DocumentService implements DocumentServiceInterface
         protected DocumentRevisionService $revisionService,
         protected WorkingDayCalendar $calendar,
         protected OicService $oic,
-        protected MayoralActionService $mayoral
+        protected MayoralActionService $mayoral,
+        protected PaperRoutingService $paper
     ) {}
 
     public function getDocumentsForUser(User $user): Collection
@@ -193,6 +194,8 @@ class DocumentService implements DocumentServiceInterface
         }
 
         $type = DocumentType::find($data['type_id']);
+        // Paper-only: the original is not uploaded; the printed routing slip travels with it and is scanned at each stop
+        $isPhysical = !empty($data['is_physical']);
 
         $document = Document::create([
             // Holiday-aware ARTA deadline (working days; calendar days for ordinances / resolutions)
@@ -218,9 +221,11 @@ class DocumentService implements DocumentServiceInterface
             'current_holder_id'            => $currentHolderId,
             'held_for_user_id'             => $heldFor,
             'is_internal'                  => $isInternal,
+            'is_physical'                  => $isPhysical,
+            'paper_contents'               => $isPhysical ? ($data['paper_contents'] ?? null) : null,
             'destination_department_id'    => $destinationDeptId,
             'destination_user_id'          => $destinationUserId,
-            'requires_signature'           => !empty($data['signatories']),
+            'requires_signature'           => !$isPhysical && !empty($data['signatories']),
             'date_filed'                   => now(),
         ]);
 
@@ -272,14 +277,19 @@ class DocumentService implements DocumentServiceInterface
 
         $destDept = Department::find($data['forward_to']);
         $supporting = count($data['attachments'] ?? []);
+        $recipientLabel = $targetUser
+            ? "{$targetUser->name} (" . ($destDept?->department_name ?? 'destination') . ')'
+            : ($destDept?->department_name ?? 'destination');
+        $description = match (true) {
+            $isPhysical => "Routing slip created for a paper-only document (not uploaded) with Tracking No. {$trackingNumber}. "
+                . "The paper is on its way to {$recipientLabel}, who scans the QR on receipt.",
+            $isInternal => "Document submitted and registered automatically with Tracking No. {$trackingNumber}, sent to {$recipientLabel}",
+            default     => 'Document submitted and routed to ' . ($destDept?->department_name ?? 'destination'),
+        };
         $this->auditTrailService->logDocumentAction(
             document: $document,
             action: 'Submit',
-            description: ($isInternal
-                ? "Document submitted and registered automatically with Tracking No. {$trackingNumber}, sent to "
-                    . ($targetUser ? "{$targetUser->name} (" . ($destDept?->department_name ?? 'destination') . ')' : ($destDept?->department_name ?? 'destination'))
-                : 'Document submitted and routed to ' . ($destDept?->department_name ?? 'destination'))
-                . ($supporting ? " with {$supporting} supporting file" . ($supporting === 1 ? '' : 's') : ''),
+            description: $description . ($supporting ? " with {$supporting} supporting file" . ($supporting === 1 ? '' : 's') : ''),
             actor: $actor,
             ipAddress: $ipAddress
         );
@@ -313,6 +323,11 @@ class DocumentService implements DocumentServiceInterface
         if (in_array($action, self::HOLDER_ONLY_ACTIONS, true)) {
             $this->ensureActorHoldsDocument($document, $actor);
         }
+        // Paper-only: it is received by scanning its QR, and passed on only while the paper is in hand
+        if ($document->is_physical) {
+            $this->paper->ensureActionAllowed($document, $action);
+        }
+        $placeBefore = $this->paper->place($document);
         if ($document->route_based && in_array($action, self::MANUAL_ROUTING_ACTIONS, true)) {
             throw ValidationException::withMessages([
                 'route' => 'This document follows the route set when it was filed. Use Approve to send it to the next person.',
@@ -333,6 +348,11 @@ class DocumentService implements DocumentServiceInterface
             })
             : $this->performWorkflowAction($document, $action, $params, $actor, $ipAddress));
 
+        // The paper left this desk (forwarded, returned, resent): the next person scans it in
+        if ($result->is_physical) {
+            $this->paper->afterAction($result, $placeBefore);
+        }
+
         // The progress bar of a routed document is rebuilt from its route and history after every action
         if ($result->route_based) {
             $this->route->sync($result);
@@ -351,8 +371,8 @@ class DocumentService implements DocumentServiceInterface
 
             'link'                      => $this->workflowService->link($document, $params['tracking_number'] ?? '', $actor, $ipAddress),
             'approveAndRouteToReceiving'=> $this->workflowService->approveAndRouteToReceiving($document, $actor, $ipAddress),
-            'approveRoute'              => $this->workflowService->approveOnRoute($document, $actor, $ipAddress),
-            'releaseToApplicant'        => $this->workflowService->releaseToApplicant($document, $actor, $ipAddress),
+            'approveRoute'              => $this->workflowService->approveOnRoute($document, $actor, $ipAddress, $params['remarks'] ?? null),
+            'releaseToApplicant'        => $this->workflowService->releaseToApplicant($document, $actor, $ipAddress, $params['remarks'] ?? null),
             'archive'                   => $this->workflowService->archive($document, $actor, $ipAddress),
             'return'                    => $this->workflowService->returnDocument($document, $params['reason'] ?? '', $actor, $ipAddress),
             'forward'                   => $this->workflowService->forward($document, $params, $actor, $ipAddress),

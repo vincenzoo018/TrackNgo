@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useForm, usePage } from '@inertiajs/react';
 import { toast } from 'sonner';
-import { Plus, ScanLine, Loader2, FileText, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, X, Paperclip } from 'lucide-react';
+import { Plus, ScanLine, Loader2, FileText, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, X, Paperclip, Printer, Tag } from 'lucide-react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { ClientInfoSection, ClientInfo, EMPTY_CLIENT, validateClient } from '@/components/trackngo/ClientInfoSection';
 import { extractDocumentText, withTimeout } from '@/lib/ocr';
@@ -27,6 +27,8 @@ const FIELD_LABELS: Record<string, string> = {
     client: 'Client information',
     signatories: 'Route',
     route: 'Route',
+    paper_contents: 'Paper contents',
+    is_physical: 'Paper-only',
 };
 
 // Officials who review or sign; the Receiving Clerk, Admin and CART never process documents
@@ -56,6 +58,11 @@ export interface CreateDocumentModalProps {
     departments?: any[];
     documentTypes?: any[];
     users?: any[];
+    /**
+     * Routing Slips → Create Routing Slip: a paper-only document that is too thick to upload. No file; the printed
+     * routing slip travels with the paper and every person on the route scans its QR on receipt.
+     */
+    paperOnly?: boolean;
 }
 
 function SectionHeading({ step, title }: { step: number; title: string }) {
@@ -72,7 +79,8 @@ export default function CreateDocumentModal({
     onClose,
     departments = [],
     documentTypes = [],
-    users = []
+    users = [],
+    paperOnly = false,
 }: CreateDocumentModalProps) {
     const { props } = usePage();
     const trackingLinkFor = useTrackingLink();
@@ -101,14 +109,19 @@ export default function CreateDocumentModal({
         client: { ...EMPTY_CLIENT } as ClientInfo,
         // Who receives it, in order; the server derives the first recipient and the signatories from it
         route: [] as RouteStop[],
+        // Paper-only: what the bundle holds, so each office can check nothing is missing
+        paper_contents: '',
     });
     // The chosen type: its blank-form templates (Admin → Document Templates) and whether the Mayor must act on it
     const selectedType = documentTypes.find((t: any) => String(t.type_id) === String(data.type_id));
     const typeTemplates = ((props as any).dbTemplates ?? []).filter((t: any) => data.type_id && String(t.type_id) === String(data.type_id));
-    // Client details only apply to the clerk's external intake
-    transform(({ client, ...rest }) => ({
+    // Client details only apply to the clerk's external intake; a paper-only slip carries no files and nobody signs it in the system
+    transform(({ client, file, attachments, ocr_text, paper_contents, route, ...rest }) => ({
         ...rest,
         ...(isReceivingClerk ? { client } : {}),
+        ...(paperOnly
+            ? { is_physical: true, paper_contents, route: route.map(stop => ({ ...stop, signs: false })) }
+            : { file, attachments, ocr_text, route }),
     }));
     const fieldErrors = errors as Record<string, string | undefined>;
 
@@ -155,11 +168,12 @@ export default function CreateDocumentModal({
     const isMe = (id: string) => String(id) === String(authUser?.id);
     const routeIds = data.route.map(stop => stop.user_id);
     const routeUser = (id: string) => (users || []).find(u => String(u.id) === id);
-    // A sender may head their own route only to sign as they submit (never a Receiving Clerk)
+    // A sender may head their own route only to sign as they submit (never a Receiving Clerk); paper is handed over,
+    // so its creator is never on its route
     const routeOptions = (users || []).filter(u =>
         canBeOnRoute(u) &&
         !routeIds.includes(String(u.id)) &&
-        (!isMe(String(u.id)) || (!isReceivingClerk && data.route.length === 0)));
+        (!isMe(String(u.id)) || (!paperOnly && !isReceivingClerk && data.route.length === 0)));
     // Offices that still have someone to add, for the "office, then person" picker
     const [routeOffice, setRouteOffice] = useState('');
     const routeOffices = Array.from(
@@ -175,8 +189,8 @@ export default function CreateDocumentModal({
     const addToRoute = (id: string) => {
         if (!id || routeIds.includes(id)) return;
         const user = routeUser(id);
-        // Signing is the usual reason to route to someone; review-only is one click away
-        setData('route', [...data.route, { user_id: id, signs: isMe(id) || Boolean(user?.has_signature) }]);
+        // Signing is the usual reason to route to someone; review-only is one click away (paper is signed on the slip)
+        setData('route', [...data.route, { user_id: id, signs: !paperOnly && (isMe(id) || Boolean(user?.has_signature)) }]);
         clearRouteErrors();
     };
     const removeFromRoute = (index: number) => setData('route', data.route.filter((_, i) => i !== index));
@@ -315,6 +329,7 @@ export default function CreateDocumentModal({
 
     // Client-side check mirrors StoreDocumentRequest so a single click either submits or shows exactly what is missing
     const validateBeforeSubmit = (): Record<string, string> => {
+        if (paperOnly) return validatePaperSlip();
         const found: Record<string, string> = {};
         if (!data.file) found.file = 'Upload the document first.';
         if (data.file && data.file.size > maxUploadBytes) found.file = `The file exceeds the ${maxUploadLabel} upload limit.`;
@@ -330,6 +345,19 @@ export default function CreateDocumentModal({
         }
         const unsigned = data.route.filter(stop => stop.signs && !isMe(stop.user_id) && !routeUser(stop.user_id)?.has_signature);
         if (unsigned.length) found.route = `${unsigned.map(stop => personName(routeUser(stop.user_id))).join(', ')} cannot sign yet (no registered signature). Set them to review only, or ask HR to add it.`;
+        if (isUrgent && !String(data.urgency_justification).trim()) found.urgency_justification = 'State the justification for urgency.';
+        return found;
+    };
+
+    // Paper-only slip: the same checks without the file and signatures (mirrors StoreDocumentRequest)
+    const validatePaperSlip = (): Record<string, string> => {
+        const found: Record<string, string> = {};
+        if (!String(data.title).trim()) found.title = 'Title is required.';
+        if (!data.type_id) found.type_id = 'Select a document type.';
+        if (String(data.paper_contents).trim().length < 3) found.paper_contents = 'Describe what the paper bundle holds.';
+        if (isReceivingClerk) Object.assign(found, validateClient(data.client));
+        if (!data.department_id) found.department_id = 'Select the originating department.';
+        if (data.route.length === 0) found.route = 'Add the people this paper goes to, in order.';
         if (isUrgent && !String(data.urgency_justification).trim()) found.urgency_justification = 'State the justification for urgency.';
         return found;
     };
@@ -359,7 +387,8 @@ export default function CreateDocumentModal({
 
         submittingRef.current = true;
         post('/documents', {
-            forceFormData: true,
+            // Files go as multipart; a paper-only slip has none
+            forceFormData: !paperOnly,
             preserveScroll: true,
             preserveState: true,
             onSuccess: (page: any) => {
@@ -586,6 +615,56 @@ export default function CreateDocumentModal({
         </>
     );
 
+    // Paper-only slip: what is written on the slip instead of an upload
+    const paperArea = (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+                <label className={labelClass}>
+                    Title <span className="text-red-500 font-semibold">*</span>
+                </label>
+                <input
+                    type="text"
+                    value={data.title}
+                    maxLength={150}
+                    onChange={e => setData('title', e.target.value)}
+                    className={inputClass}
+                />
+                {errors.title && <p className={errorClass}>{errors.title}</p>}
+            </div>
+            <div>
+                <label className={labelClass}>
+                    Document Type <span className="text-red-500 font-semibold">*</span>
+                </label>
+                <select value={data.type_id} onChange={e => setData('type_id', e.target.value)} className={inputClass}>
+                    <option value="">Select type...</option>
+                    {documentTypes.map(type => (
+                        <option key={type.type_id} value={type.type_id}>{type.type_name}</option>
+                    ))}
+                </select>
+                {errors.type_id && <p className={errorClass}>{errors.type_id}</p>}
+            </div>
+            <div>
+                <label className={labelClass}>
+                    Paper Contents <span className="text-red-500 font-semibold">*</span>
+                </label>
+                <input
+                    type="text"
+                    value={data.paper_contents}
+                    maxLength={255}
+                    onChange={e => setData('paper_contents', e.target.value)}
+                    placeholder="e.g. 2 folders, about 250 pages"
+                    className={inputClass}
+                />
+                {fieldErrors.paper_contents && <p className={errorClass}>{fieldErrors.paper_contents}</p>}
+            </div>
+            {selectedType?.requires_mayoral_action && (
+                <p className="sm:col-span-2 -mt-1 text-[12px] text-[var(--tng-slate-600)]">
+                    An ordinance / resolution goes to the City Mayor, who has 10 calendar days to sign or veto it (LGC Sec. 54). Include the Mayor on the route.
+                </p>
+            )}
+        </div>
+    );
+
     const urgentOption = (
         <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
             <label className="flex items-start gap-3 cursor-pointer">
@@ -630,9 +709,13 @@ export default function CreateDocumentModal({
                     Route <span className="text-red-500 font-semibold">*</span>
                 </label>
                 <p className="text-[11px] leading-tight text-[var(--tng-slate-500)]">
-                    {isReceivingClerk
-                        ? 'The people this document goes to, in order. Each one approves (and signs, if ticked); it then moves to the next person automatically. After the last person it comes back to Receiving for release to the client.'
-                        : 'The people this document goes to, in order. Each one approves (and signs, if ticked); it then moves to the next person automatically. After the last person it is completed and returned to you.'}
+                    {paperOnly
+                        ? (isReceivingClerk
+                            ? 'The people the paper goes to, in order. Each one scans the QR on receipt, then forwards it. After the last person it comes back to Receiving for release to the client.'
+                            : 'The people the paper goes to, in order. Each one scans the QR on receipt, then forwards it. The last person completes it.')
+                        : isReceivingClerk
+                            ? 'The people this document goes to, in order. Each one approves (and signs, if ticked); it then moves to the next person automatically. After the last person it comes back to Receiving for release to the client.'
+                            : 'The people this document goes to, in order. Each one approves (and signs, if ticked); it then moves to the next person automatically. After the last person it is completed and returned to you.'}
                 </p>
 
                 {data.route.length > 0 && (
@@ -653,7 +736,7 @@ export default function CreateDocumentModal({
                                             {user?.role_name && <span className="text-[12px] text-[var(--tng-slate-500)]"> · {user.role_name}</span>}
                                         </p>
                                     </div>
-                                    {!me && (
+                                    {!me && !paperOnly && (
                                         <label
                                             className="flex items-center gap-1.5 rounded-md border border-[var(--tng-slate-200)] bg-white px-2 py-1 text-[11px] font-medium text-[var(--tng-slate-700)] cursor-pointer"
                                             title={user?.has_signature ? 'Stamp their registered signature when they approve' : 'No registered signature yet (HR adds it); this person can only review'}
@@ -711,7 +794,7 @@ export default function CreateDocumentModal({
                             <option key={user.id} value={user.id}>
                                 {personName(user)}{isMe(String(user.id)) ? ' (you, to sign as you submit)' : ''}
                                 {user.role_name ? ` — ${user.role_name}` : ''}
-                                {user.has_signature ? '' : ' (review only: no registered signature)'}
+                                {user.has_signature || paperOnly ? '' : ' (review only: no registered signature)'}
                             </option>
                         ))}
                     </select>
@@ -744,7 +827,7 @@ export default function CreateDocumentModal({
         <>
             <section>
                 <SectionHeading step={1} title="Document" />
-                <div className="space-y-5 sm:pl-7">{uploadArea}</div>
+                <div className="space-y-5 sm:pl-7">{paperOnly ? paperArea : uploadArea}</div>
             </section>
 
             <section>
@@ -779,7 +862,7 @@ export default function CreateDocumentModal({
             <section>
                 <SectionHeading step={1} title="Document Details" />
                 <div className="space-y-5 sm:pl-7">
-                    {uploadArea}
+                    {paperOnly ? paperArea : uploadArea}
 
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div>
@@ -837,10 +920,14 @@ export default function CreateDocumentModal({
         <BaseModal
             isOpen={isOpen}
             onClose={onClose}
-            title={step === 'form' ? (isReceivingClerk ? 'Register External Document' : 'Submit New Document') : 'Document Registered'}
+            title={step === 'form'
+                ? (paperOnly ? 'Create Routing Slip' : isReceivingClerk ? 'Register External Document' : 'Submit New Document')
+                : (paperOnly ? 'Routing Slip Created' : 'Document Registered')}
             identifier={step === 'success' ? trackingNumber : undefined}
             description={step === 'form'
-                ? (isReceivingClerk ? "Record the client's details, upload the document and route it" : 'Upload document and generate routing slip')
+                ? (paperOnly
+                    ? 'Paper-only document · print the slip and attach it to the paper'
+                    : isReceivingClerk ? "Record the client's details, upload the document and route it" : 'Upload document and generate routing slip')
                 : 'Official routing slip and tracking QR generated successfully.'}
             icon={step === 'form' ? <Plus className="h-5 w-5" /> : <CheckCircle2 className="h-5 w-5 text-emerald-600" />}
             maxWidth="max-w-3xl"
@@ -871,7 +958,7 @@ export default function CreateDocumentModal({
                                 Scanning...
                             </>
                         ) : (
-                            'Generate & Submit'
+                            paperOnly ? 'Create Routing Slip' : 'Generate & Submit'
                         )}
                     </button>
                 </>
@@ -895,13 +982,38 @@ export default function CreateDocumentModal({
                         <CheckCircle2 className="h-8 w-8 text-emerald-600" />
                     </div>
                     <h2 className="mb-2 text-xl font-bold text-[var(--tng-slate-900)]">
-                        Document Submitted
+                        {paperOnly ? 'Routing Slip Created' : 'Document Submitted'}
                     </h2>
                     <p className="mb-6 text-sm text-[var(--tng-slate-500)]">
-                        {createdDoc?.recipient_name || createdDoc?.recipient_office
-                            ? <>Routed to <span className="font-semibold text-[var(--tng-slate-700)]">{createdDoc?.recipient_name || createdDoc?.recipient_office}</span>{createdDoc?.recipient_name && createdDoc?.recipient_office ? ` (${createdDoc.recipient_office})` : ''}. The recipient has been notified.</>
-                            : 'The document has been created and the recipient has been notified automatically.'}
+                        {paperOnly
+                            ? <>Print the routing slip, attach it to the paper and hand it to <span className="font-semibold text-[var(--tng-slate-700)]">{createdDoc?.recipient_name || createdDoc?.recipient_office || 'the first person on the route'}</span>. They scan the QR when it reaches them.</>
+                            : createdDoc?.recipient_name || createdDoc?.recipient_office
+                                ? <>Routed to <span className="font-semibold text-[var(--tng-slate-700)]">{createdDoc?.recipient_name || createdDoc?.recipient_office}</span>{createdDoc?.recipient_name && createdDoc?.recipient_office ? ` (${createdDoc.recipient_office})` : ''}. The recipient has been notified.</>
+                                : 'The document has been created and the recipient has been notified automatically.'}
                     </p>
+
+                    {paperOnly && createdDoc?.document_id && (
+                        <div className="mx-auto mb-6 flex max-w-sm flex-col gap-2 sm:flex-row">
+                            <a
+                                href={`/documents/${createdDoc.document_id}/routing-slip/print`}
+                                target="_blank"
+                                rel="noopener"
+                                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[var(--tng-blue-600)] px-4 py-2 text-sm font-medium text-white shadow-md shadow-blue-600/25 hover:bg-[var(--tng-blue-700)]"
+                            >
+                                <Printer className="h-4 w-4" />
+                                Print Routing Slip
+                            </a>
+                            <a
+                                href={`/documents/${createdDoc.document_id}/routing-slip/print?sticker=1`}
+                                target="_blank"
+                                rel="noopener"
+                                className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-[var(--tng-blue-200)] bg-[var(--tng-blue-50)] px-4 py-2 text-sm font-medium text-[var(--tng-blue-700)] hover:bg-[var(--tng-blue-100)]"
+                            >
+                                <Tag className="h-4 w-4" />
+                                Print QR Sticker
+                            </a>
+                        </div>
+                    )}
 
                     <div className="mx-auto mb-8 max-w-[280px] overflow-hidden rounded-xl border border-[var(--tng-slate-200)] bg-[var(--tng-slate-50)]">
                         <div className="border-b border-[var(--tng-slate-200)] bg-white p-3">
@@ -947,7 +1059,7 @@ export default function CreateDocumentModal({
                             onClick={resetForm}
                             className="w-full sm:w-auto rounded-lg bg-[var(--tng-blue-600)] px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-[var(--tng-blue-700)] shadow-md shadow-blue-600/25"
                         >
-                            Submit Another
+                            {paperOnly ? 'Create Another' : 'Submit Another'}
                         </button>
                     </div>
                 </div>

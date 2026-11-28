@@ -79,10 +79,25 @@ class StoreDocumentRequest extends FormRequest
 
     private const NOT_ON_ROUTE_ROLES = ['Receiving Clerk', 'Admin', 'CART'];
 
+    /**
+     * A paper-only document (Routing Slips → Create Routing Slip): the original is too thick to upload, so nothing
+     * is attached and the printed slip travels with the paper. Nobody signs in the system (they sign the slip itself).
+     */
+    public function isPhysical(): bool
+    {
+        return filter_var($this->input('is_physical', false), FILTER_VALIDATE_BOOLEAN);
+    }
+
     protected function prepareForValidation(): void
     {
         if (is_array($this->input('client'))) {
             $this->merge(['client' => self::normalizeClient($this->input('client'))]);
+        }
+        if ($this->has('is_physical')) {
+            $this->merge(['is_physical' => $this->isPhysical()]);
+        }
+        if (is_string($this->input('paper_contents'))) {
+            $this->merge(['paper_contents' => trim($this->input('paper_contents'))]);
         }
 
         $this->prepareRoute();
@@ -134,7 +149,8 @@ class StoreDocumentRequest extends FormRequest
             ->filter(fn ($stop) => is_array($stop) && filled($stop['user_id'] ?? null))
             ->map(fn ($stop) => [
                 'user_id' => (int) $stop['user_id'],
-                'signs'   => filter_var($stop['signs'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                // Paper is signed by hand on the printed slip, never stamped in the system
+                'signs'   => !$this->isPhysical() && filter_var($stop['signs'] ?? false, FILTER_VALIDATE_BOOLEAN),
             ])
             ->values();
 
@@ -174,7 +190,17 @@ class StoreDocumentRequest extends FormRequest
             'route'                 => 'nullable|array|max:' . self::MAX_ROUTE_STOPS,
             'route.*.user_id'       => 'required|integer|distinct|exists:users,id',
             'route.*.signs'         => 'boolean',
+            'is_physical'           => 'nullable|boolean',
         ];
+
+        // Paper-only: no file at all, a description of the bundle instead, and always a route to scan along
+        if ($this->isPhysical()) {
+            $rules['file'] = 'prohibited';
+            $rules['attachments'] = 'prohibited';
+            $rules['ocr_text'] = 'prohibited';
+            $rules['paper_contents'] = 'required|string|min:3|max:255';
+            $rules['route'] = 'required|array|min:1|max:' . self::MAX_ROUTE_STOPS;
+        }
 
         // Receiving Clerks file documents for external clients, whose details are recorded with the document
         if ($this->user()?->hasRole('Receiving Clerk')) {
@@ -253,6 +279,11 @@ class StoreDocumentRequest extends FormRequest
             'client.last_name.regex'           => 'The last name may only contain letters, spaces, periods, apostrophes and hyphens.',
             'client.representative_name.regex' => 'The representative name may only contain letters, spaces, periods, apostrophes and hyphens.',
             'client.email.required'            => 'The client\'s email address is required: it is how the client is reached about the document.',
+            'paper_contents.required'          => 'Describe what the paper bundle holds (e.g. "2 folders, about 250 pages") so each office can check nothing is missing.',
+            'paper_contents.min'               => 'Describe what the paper bundle holds in a few words.',
+            'route.required'                   => 'Add the people this paper goes to, in order.',
+            'file.prohibited'                  => 'A paper-only routing slip has no file. Use Submit New Document to upload one.',
+            'attachments.prohibited'           => 'A paper-only routing slip has no files.',
         ];
     }
 
@@ -346,7 +377,9 @@ class StoreDocumentRequest extends FormRequest
                 continue;
             }
             $role = $user->role?->role_name;
-            if ((int) $user->id === (int) $actor->id) {
+            if ((int) $user->id === (int) $actor->id && $this->isPhysical()) {
+                $validator->errors()->add('route', 'You hand the paper over, so leave yourself off the route: add the people who receive it.');
+            } elseif ((int) $user->id === (int) $actor->id) {
                 if ($index > 0 || !$stop['signs']) {
                     $validator->errors()->add('route', 'You can only be first on your own route, to sign the document as you submit it.');
                 } elseif ($route->count() === 1) {

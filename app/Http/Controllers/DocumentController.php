@@ -62,6 +62,8 @@ class DocumentController extends Controller
             // Steps for the progress bar and where approving sends it next
             $document->setAttribute('route_info', app(\App\Services\Document\DocumentRoute::class)->present($document));
         }
+        // Paper-only: what the bundle holds, whether it is on the holder's desk, and whether this viewer may scan it in
+        $document->setAttribute('paper_routing', app(\App\Services\Document\PaperRoutingService::class)->present($document, $user));
         // Every return goes back to the uploader; the Return dialog names them
         $uploader = app(\App\Services\Document\DocumentWorkflowService::class)->uploaderFor($document);
         $document->setAttribute('return_to', $uploader ? ['name' => $uploader->name, 'is_you' => (int) $uploader->id === (int) $user->id] : null);
@@ -95,6 +97,7 @@ class DocumentController extends Controller
             $document->setRelation('signatories', collect());
             $document->setAttribute('compliance', null);
             $document->setAttribute('paper_location', null);
+            $document->setAttribute('paper_routing', null);
             // No deadline either: due dates and the overdue flag stay with the offices handling it
             $document->setAttribute('arta_due_date', null);
             $document->setAttribute('mayor_action_due_date', null);
@@ -212,6 +215,8 @@ class DocumentController extends Controller
     /** Route-based documents: approve (and sign, when this stop signs) and send it to the next person on the route. */
     public function approveOnRoute(Request $request, $id)
     {
+        // Remarks typed with Forward / Complete on a paper-only document travel on the routing slip
+        $request->validate(['remarks' => 'nullable|string|max:500']);
         $actor = $request->user() ?: auth()->user();
         $document = $this->documentService->executeWorkflowAction((int) $id, 'approveRoute', $request->all(), $actor, $request->ip());
 
@@ -295,6 +300,7 @@ class DocumentController extends Controller
 
     public function releaseToApplicant(Request $request, $id)
     {
+        $request->validate(['remarks' => 'nullable|string|max:500']);
         $actor = $request->user() ?: auth()->user();
         $document = $this->documentService->executeWorkflowAction((int) $id, 'releaseToApplicant', $request->all(), $actor, $request->ip());
 
@@ -363,8 +369,11 @@ class DocumentController extends Controller
 
     public function resubmit(Request $request, $id)
     {
-        // mode=version: the corrected main file becomes a new version (earlier versions are kept), with a reason
-        if ($request->input('mode') === 'version') {
+        // mode=paper: a paper-only document is corrected on paper and resent along its route, with optional remarks
+        if ($request->input('mode') === 'paper') {
+            $request->validate(['note' => 'nullable|string|max:500']);
+        } elseif ($request->input('mode') === 'version') {
+            // mode=version: the corrected main file becomes a new version (earlier versions are kept), with a reason
             Gate::authorize('createRevision', Document::findOrFail($id));
             $request->validate(StoreDocumentRevisionRequest::fileRules('main_file') + [
                 'note'     => 'required|string|min:5|max:500',
@@ -389,7 +398,7 @@ class DocumentController extends Controller
 
         $actor = $request->user() ?: auth()->user();
         $document = $this->documentService->executeWorkflowAction((int) $id, 'resubmit', [
-            'files'     => $request->input('mode') === 'version' ? [] : $request->file('files', []),
+            'files'     => in_array($request->input('mode'), ['version', 'paper'], true) ? [] : $request->file('files', []),
             'note'      => $request->input('note'),
             'main_file' => $request->input('mode') === 'version' ? $request->file('main_file') : null,
             'ocr_text'  => $request->input('ocr_text'),
@@ -397,6 +406,10 @@ class DocumentController extends Controller
 
         $document->load('currentHolder');
         $to = $document->currentHolder?->name ?? 'the reviewer';
+
+        if ($document->is_physical) {
+            return redirect()->back()->with('success', "Paper resent to {$to} for re-check.");
+        }
 
         return redirect()->back()->with('success', $document->route_based
             ? "Correction resent to {$to} for re-check."

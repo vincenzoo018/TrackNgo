@@ -112,7 +112,9 @@ class DocumentRoute
             $correctedBy = $document->held_for_user_id ? $document->submitter : ($document->currentHolder ?? $document->submitter);
             $returnedBy = $lastReturn ? ($lastReturn->actingFor ?? $lastReturn->fromUser) : null;
             $first = $this->step('Correction', $correctedBy?->name ?? $first['actor'], self::CURRENT, null, $office($correctedBy));
-            $first['detail'] = $returnedBy && (int) $returnedBy->id !== (int) $correctedBy?->id ? "Returned by {$returnedBy->name}" : 'Returned for correction';
+            $first['detail'] = ($returnedBy && (int) $returnedBy->id !== (int) $correctedBy?->id ? "Returned by {$returnedBy->name}" : 'Returned for correction')
+                // Paper-only: the paper walks back to its creator, who scans it in
+                . ($document->is_physical && !$document->paper_received_at ? ' · paper on the way back' : '');
             $first['tone'] = self::TONE_DANGER;
         } elseif ($lastResend) {
             $first['label'] = 'Resent';
@@ -139,17 +141,24 @@ class DocumentRoute
 
             $user = $stop->user;
             $isVetoStop = $veto && $stop->approved_at === null && $user?->hasRole('Mayor');
+            // Paper is handed on rather than approved in the system
+            $paper = (bool) $document->is_physical;
             $step = match (true) {
-                $stop->approved_at !== null => $this->step($stop->signs ? 'Signed' : 'Approved', $user?->name ?? 'Unassigned', self::DONE, $stop->approved_at, $office($user)),
+                $stop->approved_at !== null => $this->step($paper ? 'Forwarded' : ($stop->signs ? 'Signed' : 'Approved'), $user?->name ?? 'Unassigned', self::DONE, $stop->approved_at, $office($user)),
                 $isVetoStop                 => $this->step('Vetoed', $user?->name ?? 'Mayor', self::DONE, $veto->action_date, $office($user)),
                 $stopped || $closed         => $this->step('Skipped', $user?->name ?? 'Unassigned', self::SKIPPED, null, $office($user)),
                 // Approved before the return: they check the correction again
                 $stop->isRecheck()          => $this->step('Re-check', $user?->name ?? 'Unassigned', self::PENDING, null, $office($user)),
-                default                     => $this->step($stop->signs ? 'Signature' : 'Approval', $user?->name ?? 'Unassigned', self::PENDING, null, $office($user)),
+                default                     => $this->step($paper ? 'Review' : ($stop->signs ? 'Signature' : 'Approval'), $user?->name ?? 'Unassigned', self::PENDING, null, $office($user)),
             };
             if ($isVetoStop) {
                 $step['tone'] = self::TONE_DANGER;
                 $step['detail'] = 'Vetoed — returned to the filer';
+            }
+            // They handed the paper on without tapping Forward; the next person's scan closed the step
+            if ($stop->unconfirmed && $stop->approved_at !== null) {
+                $step['detail'] = 'Not confirmed · closed by the next scan';
+                $step['tone'] = self::TONE_WARNING;
             }
             if (isset($actedBy[(int) $stop->user_id]) && $step['status'] === self::DONE) {
                 $step['acting'] = "{$step['label']} by {$actedBy[(int) $stop->user_id]} (Officer-in-Charge)";
@@ -209,6 +218,21 @@ class DocumentRoute
         $holder = $document->currentHolder?->name ?? $document->currentHolderDepartment?->department_name ?? 'the previous office';
         $lastSlip = $slips->reject(fn (RoutingSlip $slip) => in_array($slip->action, DocumentWorkflowService::SYSTEM_SLIP_ACTIONS, true))->last();
 
+        // Paper-only: whether the paper has been scanned in at this stop yet
+        if ($document->is_physical && $status !== 'returned') {
+            $document->loadMissing('paperReceiver');
+            $receiver = $document->paperReceiver;
+            $byOther = $receiver && (int) $receiver->id !== (int) $document->current_holder_id ? " by {$receiver->name}" : '';
+
+            return match (true) {
+                $status === 'approved' && $document->paper_received_at !== null => ["Paper at Receiving{$byOther} · ready for release", self::TONE_SUCCESS],
+                $status === 'approved'                                          => ['Paper on the way to Receiving · awaiting scan', self::TONE_NORMAL],
+                $document->paper_received_at !== null                           => ["Paper received{$byOther}", self::TONE_NORMAL],
+                $lastSlip?->action === 'resubmit'                               => ['Corrected paper on the way · awaiting scan', self::TONE_WARNING],
+                default                                                         => ['Paper on the way · awaiting scan', self::TONE_NORMAL],
+            };
+        }
+
         return match (true) {
             $status === 'returned'                       => ["Returned to {$holder} for correction", self::TONE_DANGER],
 
@@ -267,6 +291,7 @@ class DocumentRoute
             'next_signs'   => (bool) $next?->signs,
             // After the last person: the Receiving Clerk releases external documents; internal ones are completed
             'ends_with'    => $document->is_internal ? 'complete' : 'release',
+            'is_physical'  => (bool) $document->is_physical,
             'returns'      => (int) array_sum(array_column($steps, 'returns')),
             'acting'       => $designation && $holder ? [
                 'officer'   => $holder->name,

@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 /**
  * One person on a document's route, in order; approved once approved_at is set (see App\Services\Document\DocumentRoute).
  * previously_approved_at: they had approved it before it was returned to its uploader, so they check it again.
+ * unconfirmed: paper-only document whose holder never tapped Forward; the next person's scan closed this stop.
  */
 class DocumentRouteStop extends Model
 {
@@ -19,10 +20,12 @@ class DocumentRouteStop extends Model
         'signs',
         'approved_at',
         'previously_approved_at',
+        'unconfirmed',
     ];
 
     protected $casts = [
         'signs'                  => 'boolean',
+        'unconfirmed'            => 'boolean',
         'approved_at'            => 'datetime',
         'previously_approved_at' => 'datetime',
         'position'               => 'integer',

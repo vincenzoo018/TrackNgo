@@ -21,6 +21,8 @@ class RoutingSlip extends Model
         'to_user_id',
         'action',
         'received_by',
+        // Paper-only documents: when the paper was scanned in at this hop
+        'received_at',
         'date_received',
         'sender_name',
         'instruction',
@@ -33,6 +35,7 @@ class RoutingSlip extends Model
 
     protected $casts = [
         'date_received' => 'datetime',
+        'received_at'   => 'datetime',
     ];
 
     public function document()

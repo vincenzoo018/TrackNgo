@@ -5,7 +5,13 @@ namespace App\Services\RoutingSlip;
 use App\Contracts\RoutingSlipServiceInterface;
 use App\Contracts\RoutingSlipTimelineCalculatorInterface;
 use App\Models\Department;
+use App\Models\Document;
+use App\Models\DocumentTemplate;
+use App\Models\DocumentType;
+use App\Models\RoutingSlip;
 use App\Models\User;
+use App\Services\Document\DocumentWorkflowService;
+use App\Services\Document\PaperRoutingService;
 
 class RoutingSlipService implements RoutingSlipServiceInterface
 {
@@ -13,7 +19,8 @@ class RoutingSlipService implements RoutingSlipServiceInterface
         protected RoutingSlipSynchronizer $synchronizer,
         protected RoutingSlipRepository $repository,
         protected RoutingSlipDataTransformer $transformer,
-        protected RoutingSlipTimelineCalculatorInterface $timelineCalculator
+        protected RoutingSlipTimelineCalculatorInterface $timelineCalculator,
+        protected PaperRoutingService $paper
     ) {}
 
     /**
@@ -71,6 +78,16 @@ class RoutingSlipService implements RoutingSlipServiceInterface
             ->get(['department_id', 'department_name', 'code']);
 
         return [
+            // Paper-only documents on their way to this user (or their office / the official they are OIC for)
+            'incomingPaper'    => $this->incomingPaper($user),
+            // "Create Routing Slip" for a paper-only document: the same filing form, without the file
+            'documentTypes'    => DocumentType::where('is_active', true)->orderBy('type_name')->get(),
+            'users'            => User::leftJoin('roles', 'users.role_id', '=', 'roles.role_id')
+                ->leftJoin('departments', 'users.department_id', '=', 'departments.department_id')
+                ->select('users.*', 'roles.role_name', 'departments.department_name')
+                ->where('users.is_active', true)
+                ->get(),
+            'dbTemplates'      => DocumentTemplate::where('is_active', true)->orderBy('name')->get(['id', 'name', 'type_id', 'file_name']),
             'routingSlips'     => $formattedSlips,
             'timelineGroups'   => $timelineGroups,
             'departments'      => $departments,
@@ -86,5 +103,56 @@ class RoutingSlipService implements RoutingSlipServiceInterface
                 'bottlenecks' => $bottlenecksCount,
             ],
         ];
+    }
+
+    /**
+     * Paper sent to $user that nobody has scanned in yet: forwarded to them, to someone in their office, or to the
+     * official they stand in for as Officer-in-Charge (PaperRoutingService::receiveCheck, "holder" mode).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function incomingPaper(User $user): array
+    {
+        $candidates = Document::with(['type', 'currentHolder.department', 'currentHolderDepartment', 'heldFor'])
+            ->where('is_physical', true)
+            ->whereNull('paper_received_at')
+            ->whereRaw('LOWER(status) NOT IN (' . implode(',', array_fill(0, count(Document::CLOSED_STATUSES), '?')) . ')', Document::CLOSED_STATUSES)
+            ->orderByDesc('updated_at')
+            ->get()
+            ->filter(fn (Document $document) => $this->paper->receiveCheck($document, $user)['mode'] === 'holder');
+
+        if ($candidates->isEmpty()) {
+            return [];
+        }
+
+        $lastSlips = RoutingSlip::with(['fromUser.department'])
+            ->whereIn('document_id', $candidates->modelKeys())
+            ->whereNotIn('action', DocumentWorkflowService::SYSTEM_SLIP_ACTIONS)
+            ->orderByDesc('slip_id')
+            ->get()
+            ->unique('document_id')
+            ->keyBy('document_id');
+
+        return $candidates->map(function (Document $document) use ($user, $lastSlips) {
+            $slip = $lastSlips->get($document->document_id);
+            $holder = $document->currentHolder;
+
+            return [
+                'document_id'      => $document->document_id,
+                'tracking_number'  => $document->tracking_number,
+                'reference_number' => $document->reference_number,
+                'title'            => $document->visibleTitle($user),
+                'type'             => $document->type?->type_name,
+                'paper_contents'   => $document->contentsVisibleTo($user) ? $document->paper_contents : null,
+                'status'           => $document->status,
+                'is_returned'      => strtolower((string) $document->status) === 'returned',
+                'from_name'        => $slip?->fromUser?->name ?? $slip?->sender_name,
+                'from_office'      => $slip?->fromUser?->department?->department_name,
+                'sent_at'          => ($slip?->created_at ?? $document->updated_at)?->toIso8601String(),
+                // Someone in their office (or their OIC) receives it for them
+                'for_name'         => $holder && (int) $holder->id !== (int) $user->id ? $holder->name : null,
+                'arta_due_date'    => $document->arta_due_date?->toDateString(),
+            ];
+        })->values()->all();
     }
 }

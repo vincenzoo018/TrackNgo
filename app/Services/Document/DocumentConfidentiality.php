@@ -129,10 +129,14 @@ class DocumentConfidentiality
     public function redact(array $data): array
     {
         $data['title'] = strtolower((string) ($data['classification'] ?? '')) === 'confidential' ? self::HIDDEN_TITLE : self::RESTRICTED_TITLE;
-        foreach (['ocr_text', 'attachment_path', 'signed_file_path', 'urgency_justification', 'return_reason', 'revision_info', 'contact_number', 'client'] as $field) {
+        foreach (['ocr_text', 'attachment_path', 'signed_file_path', 'urgency_justification', 'return_reason', 'revision_info', 'contact_number', 'client', 'paper_contents'] as $field) {
             if (array_key_exists($field, $data)) {
                 $data[$field] = null;
             }
+        }
+        // Paper-only: what the bundle holds is part of its contents
+        if (isset($data['paper_routing']) && is_array($data['paper_routing'])) {
+            $data['paper_routing']['contents'] = null;
         }
         // External documents are "from" the applicant: their name is not shown either
         if (empty($data['is_internal']) && array_key_exists('sender', $data)) {

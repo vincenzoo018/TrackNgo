@@ -1,5 +1,5 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { AlertCircle, ArrowLeft, CheckCircle2, FilePlus2, Lock, PenLine, PencilLine, UserCheck } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2, FilePlus2, Lock, Package, PenLine, PencilLine, UserCheck } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import DiscussionAuditTimeline from '@/components/trackngo/DiscussionAuditTimeline';
@@ -12,6 +12,7 @@ import { DocumentVersionHistory } from '@/components/trackngo/DocumentVersionHis
 import type { DocumentVersion } from '@/components/trackngo/DocumentVersionHistory';
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
 import IntegratedDocumentViewer from '@/components/trackngo/IntegratedDocumentViewer';
+import { PaperCopyCard } from '@/components/trackngo/PaperCopyCard';
 import { PaperOriginalCard } from '@/components/trackngo/PaperOriginalCard';
 import { csrfHeaders } from '@/lib/csrf';
 import type { RoutingSlipModalData } from '@/components/trackngo/RoutingSlipModal';
@@ -136,8 +137,10 @@ export function DocumentDetailView({
     const filedAt = doc.date_filed || doc.created_at;
     const submitterName = doc.submitter?.name || (slip?.sender_name ?? null);
     const dueDate = getArtaDueDate(doc);
-    // Only whoever the document was returned to uploads the correction (Admin keeps override rights)
-    const canCorrect = isReturned && (isCurrentHolder(doc, auth?.user) || auth?.user?.role === 'admin');
+    // Paper-only document: no file in the system; the paper is scanned in at each stop (PaperRouteActions)
+    const isPaper = Boolean(doc.is_physical);
+    // Only whoever the document was returned to uploads the correction (Admin keeps override rights); paper is resent instead
+    const canCorrect = isReturned && !isPaper && (isCurrentHolder(doc, auth?.user) || auth?.user?.role === 'admin');
 
     const isHidden = Boolean(doc.is_confidential_hidden);
     // Internal document opened by the Receiving Clerk: the record and the progress bar only (DocumentController::page)
@@ -340,6 +343,11 @@ export function DocumentDetailView({
                                 <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[12px] font-medium uppercase text-slate-600">
                                     {classification}
                                 </span>
+                                {isPaper && (
+                                    <span className="flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[12px] font-medium text-indigo-700">
+                                        <Package className="h-3 w-3" /> Paper-only
+                                    </span>
+                                )}
                                 {isHidden && (
                                     <span className="flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[12px] font-medium text-red-700" title="Only the sender and the people it is routed to can open this document">
                                         <Lock className="h-3 w-3" /> Contents restricted
@@ -413,7 +421,11 @@ export function DocumentDetailView({
                                 <p className="text-[14px] font-semibold text-rose-900">Document Returned for Correction by {findReturner(doc)}</p>
                                 <p className="mt-0.5 text-[13px] text-rose-800">Reason: {doc.return_reason || 'Missing files or corrections required.'}</p>
                                 {!canCorrect && (
-                                    <p className="mt-1 text-[12px] text-rose-700">Waiting for {describeHolder(doc, users)} to upload the correction.</p>
+                                    <p className="mt-1 text-[12px] text-rose-700">
+                                        {isPaper
+                                            ? `Waiting for ${describeHolder(doc, users)} to correct the paper and resend it.`
+                                            : `Waiting for ${describeHolder(doc, users)} to upload the correction.`}
+                                    </p>
                                 )}
                             </div>
                             {canCorrect && (
@@ -504,7 +516,12 @@ export function DocumentDetailView({
                 ) : (
                 <div className="tng-snap grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">
                     <div className="xl:col-span-8 flex min-w-0 flex-col gap-6">
-                    {/* Integrated Document Viewer & OCR Workspace */}
+                    {isPaper ? (
+                        <Card title="Physical Copy">
+                            <PaperCopyCard doc={doc} />
+                        </Card>
+                    ) : (
+                    /* Integrated Document Viewer & OCR Workspace */
                     <Card
                         title="Integrated Document Viewer & OCR Workspace"
                         className="overflow-hidden"
@@ -570,9 +587,10 @@ export function DocumentDetailView({
                             />
                         </div>
                     </Card>
+                    )}
 
                     {/* Versions of the main file: a correction never overwrites an earlier one */}
-                    {revisionInfo && (
+                    {revisionInfo && !isPaper && (
                         <Card
                             title={`Version History · Current: Version ${currentVersion}`}
                             aside={abilities.create_revision && !isReturned && (
@@ -638,18 +656,21 @@ export function DocumentDetailView({
                                 {actions}
                                 <ComplianceActions doc={doc} />
                                 <div className="grid grid-cols-2 gap-3 border-t border-slate-200 pt-3">
-                                    <button type="button" onClick={() => setSlipOpen(true)} className={actionButton.secondary}>
+                                    <button type="button" onClick={() => setSlipOpen(true)} className={`${actionButton.secondary} ${isPaper ? 'col-span-2' : ''}`}>
                                         Print QR
                                     </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setExportOpen(true)}
-                                        disabled={isHidden}
-                                        title={isHidden ? 'Only the sender and recipients can download a confidential document' : undefined}
-                                        className={actionButton.secondary}
-                                    >
-                                        Export PDF
-                                    </button>
+                                    {/* A paper-only document has no file to export */}
+                                    {!isPaper && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setExportOpen(true)}
+                                            disabled={isHidden}
+                                            title={isHidden ? 'Only the sender and recipients can download a confidential document' : undefined}
+                                            className={actionButton.secondary}
+                                        >
+                                            Export PDF
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={() => setLinkOpen(true)}

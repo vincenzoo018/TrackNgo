@@ -313,9 +313,10 @@ class DocumentWorkflowService
      * After the last person it goes to the Receiving Clerk for release (external) or is completed and returned
      * to the sender (internal).
      */
-    public function approveOnRoute(Document $document, User $actor, ?string $ip = null): Document
+    public function approveOnRoute(Document $document, User $actor, ?string $ip = null, ?string $remarks = null): Document
     {
         $route = app(DocumentRoute::class);
+        $remarks = self::cleanRemarks($remarks);
         if (strtolower((string) $document->status) === 'returned') {
             throw ValidationException::withMessages(['route' => 'This document was returned. Upload the correction (or return it further back) instead.']);
         }
@@ -332,7 +333,7 @@ class DocumentWorkflowService
 
         $next = $route->nextStop($document);
         if (!$next) {
-            return $this->approveAndRouteToReceiving($document, $actor, $ip);
+            return $this->approveAndRouteToReceiving($document, $actor, $ip, $remarks);
         }
 
         $nextUser = $next->user;
@@ -341,6 +342,9 @@ class DocumentWorkflowService
         $nextDeptId = $delivery['columns']['current_holder_department_id'];
         // They approved it before it was returned: they check the correction
         $task = $next->isRecheck() ? 're-check' : ($next->signs ? 'signature' : 'approval');
+        // Paper is handed on, not approved in the system: the next person scans it on arrival
+        $paper = (bool) $document->is_physical;
+        $note = $remarks ? " Remarks: {$remarks}" : '';
 
         RoutingSlip::create([
             'document_id'          => $document->document_id,
@@ -351,7 +355,9 @@ class DocumentWorkflowService
             'target_department_id' => $nextDeptId,
             'sender_name'          => $actor->name,
             'action'               => 'route',
-            'instruction'          => "Approved by {$actor->name}. For your {$task}." . $delivery['note'],
+            'instruction'          => ($paper
+                ? "Paper forwarded by {$actor->name}. Scan the QR when it reaches you." . ($remarks ? " Remarks: {$remarks}" : '')
+                : "Approved by {$actor->name}. For your {$task}." . $note) . $delivery['note'],
             'status'               => 'pending',
             'date_received'        => now(),
             'acting_for_user_id'   => $actingFor?->id,
@@ -362,10 +368,11 @@ class DocumentWorkflowService
 
         $this->auditTrailService->logDocumentAction(
             document: $document,
-            action: 'Approve',
-            description: "Approved by {$actor->name} and sent to " . ($holder?->name ?? 'the next office')
+            action: $paper ? 'Forward' : 'Approve',
+            description: ($paper ? "Paper forwarded by {$actor->name} to " : "Approved by {$actor->name} and sent to ") . ($holder?->name ?? 'the next office')
                 . ($delivery['columns']['held_for_user_id'] ? " (Officer-in-Charge for {$nextUser->name})" : '')
-                . " for {$task} (stop {$next->position} of the route).",
+                . ($paper ? " (stop {$next->position} of the route)." : " for {$task} (stop {$next->position} of the route).")
+                . $note,
             actor: $actor,
             ipAddress: $ip
         );
@@ -381,12 +388,15 @@ class DocumentWorkflowService
         return $document;
     }
 
-    public function approveAndRouteToReceiving(Document $document, User $actor, ?string $ip = null): Document
+    public function approveAndRouteToReceiving(Document $document, User $actor, ?string $ip = null, ?string $remarks = null): Document
     {
+        $remarks = self::cleanRemarks($remarks);
         // Internal documents need no release at the counter: the final approval completes them
         if ($document->is_internal) {
-            return $this->completeInternal($document, $actor, $ip);
+            return $this->completeInternal($document, $actor, $ip, $remarks);
         }
+        $paper = (bool) $document->is_physical;
+        $note = $remarks ? " Remarks: {$remarks}" : '';
 
         $clerkUser = User::where('is_active', true)->whereHas('role', fn($q) => $q->where('role_name', 'Receiving Clerk'))->first();
         $destDeptId = $clerkUser?->department_id ?? 2;
@@ -403,7 +413,9 @@ class DocumentWorkflowService
             'target_department_id' => $destDeptId,
             'sender_name'          => $actor->name,
             'action'               => 'forward',
-            'instruction'          => "Approved by {$actor->name}. For final release to applicant.",
+            'instruction'          => ($paper
+                ? "Paper forwarded by {$actor->name} to Receiving for release to the applicant. Scan the QR when it reaches you."
+                : "Approved by {$actor->name}. For final release to applicant.") . $note,
             'status'               => 'pending',
             'date_received'        => now(),
             'acting_for_user_id'   => $actingFor?->id,
@@ -420,8 +432,10 @@ class DocumentWorkflowService
 
         $this->auditTrailService->logDocumentAction(
             document: $document,
-            action: 'Approve',
-            description: 'Document approved and routed to Receiving Clerk for release.',
+            action: $paper ? 'Forward' : 'Approve',
+            description: ($paper
+                ? "Paper forwarded by {$actor->name} to the Receiving Clerk for release (end of the route)."
+                : 'Document approved and routed to Receiving Clerk for release.') . $note,
             actor: $actor,
             ipAddress: $ip
         );
@@ -445,10 +459,12 @@ class DocumentWorkflowService
      * it is completed on the spot and the finished document — with every signature stamped — goes back to the
      * sender. The Receiving Clerk keeps the record (registration and trail) but has nothing to release.
      */
-    protected function completeInternal(Document $document, User $actor, ?string $ip = null): Document
+    protected function completeInternal(Document $document, User $actor, ?string $ip = null, ?string $remarks = null): Document
     {
         $sender = $document->submitted_by ? User::find($document->submitted_by) : null;
         $actingFor = $this->oic->actingFor($document, $actor);
+        $paper = (bool) $document->is_physical;
+        $note = $remarks ? " Remarks: {$remarks}" : '';
         $this->mayoral->recordSigned($document, $actor, $actingFor ?? $actor, $this->oic->designationFor($document, $actor));
 
         RoutingSlip::create([
@@ -460,7 +476,9 @@ class DocumentWorkflowService
             'target_department_id' => $sender?->department_id ?? $document->department_id,
             'sender_name'          => $actor->name,
             'action'               => 'approve',
-            'instruction'          => "Approved by {$actor->name}. The completed document is returned to the sender.",
+            'instruction'          => ($paper
+                ? "Completed by {$actor->name}. The paper goes back to the sender."
+                : "Approved by {$actor->name}. The completed document is returned to the sender.") . $note,
             'status'               => 'completed',
             'date_received'        => now(),
             'acting_for_user_id'   => $actingFor?->id,
@@ -475,19 +493,23 @@ class DocumentWorkflowService
             'current_step_index'           => $document->total_steps ?: 6,
         ]);
 
-        $this->auditTrailService->logDocumentAction(
-            document: $document,
-            action: 'Approve',
-            description: "Final approval given by {$actor->name}.",
-            actor: $actor,
-            ipAddress: $ip
-        );
+        if (!$paper) {
+            $this->auditTrailService->logDocumentAction(
+                document: $document,
+                action: 'Approve',
+                description: "Final approval given by {$actor->name}." . $note,
+                actor: $actor,
+                ipAddress: $ip
+            );
+        }
 
         $this->auditTrailService->logDocumentAction(
             document: $document,
             action: 'Completed',
-            description: 'Internal document completed and returned to ' . ($sender?->name ?? 'the sender')
-                . ' automatically after the final approval (no release by the Receiving Clerk needed).',
+            description: $paper
+                ? "Paper-only document completed by {$actor->name} at the end of its route. The paper goes back to " . ($sender?->name ?? 'the sender') . '.' . $note
+                : 'Internal document completed and returned to ' . ($sender?->name ?? 'the sender')
+                    . ' automatically after the final approval (no release by the Receiving Clerk needed).',
             actor: $actor,
             ipAddress: $ip
         );
@@ -507,8 +529,9 @@ class DocumentWorkflowService
         return $document;
     }
 
-    public function releaseToApplicant(Document $document, User $actor, ?string $ip = null): Document
+    public function releaseToApplicant(Document $document, User $actor, ?string $ip = null, ?string $remarks = null): Document
     {
+        $remarks = self::cleanRemarks($remarks);
         $stepIndex = $document->total_steps ?: ($document->is_internal ? 6 : 7);
         $document->update([
             'status'                       => 'completed',
@@ -522,7 +545,9 @@ class DocumentWorkflowService
         $this->auditTrailService->logDocumentAction(
             document: $document,
             action: 'Release',
-            description: 'Document officially released to applicant and marked as completed.',
+            description: ($document->is_physical
+                ? 'Paper document officially released to the applicant and marked as completed.'
+                : 'Document officially released to applicant and marked as completed.') . ($remarks ? " Remarks: {$remarks}" : ''),
             actor: $actor,
             ipAddress: $ip
         );
@@ -613,6 +638,8 @@ class DocumentWorkflowService
                 $rechecks = $document->routeStops()->whereNotNull('approved_at')->update([
                     'previously_approved_at' => DB::raw('approved_at'),
                     'approved_at'            => null,
+                    // Paper-only: the re-check is confirmed (or not) afresh
+                    'unconfirmed'            => false,
                 ]);
             }
 
@@ -695,7 +722,12 @@ class DocumentWorkflowService
         if (strtolower((string) $document->status) !== 'returned') {
             throw ValidationException::withMessages(['files' => 'Only a returned document can be corrected and resubmitted.']);
         }
-        if (!$mainFile && $files === []) {
+        // A paper-only document is corrected on paper: it is simply resent along its route
+        $paper = (bool) $document->is_physical;
+        if ($paper && ($mainFile || $files !== [])) {
+            throw ValidationException::withMessages(['files' => 'A paper-only document has no files. Correct the paper and resend it.']);
+        }
+        if (!$paper && !$mainFile && $files === []) {
             throw ValidationException::withMessages(['files' => 'Attach the corrected file or at least one supporting file.']);
         }
 
@@ -703,9 +735,11 @@ class DocumentWorkflowService
         $actingAs = $actingFor ?? $actor;
         $note = $note !== null && trim($note) !== '' ? trim($note) : null;
         $reason = $note ?? 'Correction for: ' . ($document->return_reason ?: 'returned document');
-        $version = preg_match('/^v?(\d+)\.(\d+)$/', (string) ($document->version ?: 'v1.0'), $m)
-            ? 'v' . $m[1] . '.' . ((int) $m[2] + 1)
-            : 'v1.1';
+        $version = $paper
+            ? ($document->version ?: 'v1.0')
+            : (preg_match('/^v?(\d+)\.(\d+)$/', (string) ($document->version ?: 'v1.0'), $m)
+                ? 'v' . $m[1] . '.' . ((int) $m[2] + 1)
+                : 'v1.1');
 
         // Older fixed-flow documents: back to whoever returned it (from the official's place when an OIC returned it)
         $returner = null;
@@ -783,8 +817,9 @@ class DocumentWorkflowService
                     'target_department_id' => $delivery['columns']['current_holder_department_id'],
                     'sender_name'          => $actor->name,
                     'action'               => 'resubmit',
-                    'instruction'          => ($recheck ? 'Corrected and resent for re-check' : 'Corrected and resubmitted')
-                        . ($revision ? " as Version {$revision->version_number}" : '') . ($note ? ": {$note}" : '.') . $delivery['note'],
+                    'instruction'          => ($document->is_physical ? 'Paper corrected and resent for re-check' : ($recheck ? 'Corrected and resent for re-check' : 'Corrected and resubmitted'))
+                        . ($revision ? " as Version {$revision->version_number}" : '') . ($note ? ": {$note}" : '.')
+                        . ($document->is_physical ? ' Scan the QR when it reaches you.' : '') . $delivery['note'],
                     'status'               => 'pending',
                     'date_received'        => now(),
                     'acting_for_user_id'   => $actingFor?->id,
@@ -830,10 +865,19 @@ class DocumentWorkflowService
         $this->auditTrailService->logDocumentAction(
             document: $document,
             action: 'Resubmitted',
-            description: 'Correction submitted (' . implode(', ', $fileNames) . ") {$where}." . ($note ? " Note: {$note}" : ''),
+            description: ($fileNames === [] ? "Paper corrected and resent {$where}." : 'Correction submitted (' . implode(', ', $fileNames) . ") {$where}.")
+                . ($note ? " Note: {$note}" : ''),
             actor: $actor,
             ipAddress: $ip
         );
+    }
+
+    /** Remarks typed with Forward / Complete / Release: trimmed, empty → null, at most 500 characters */
+    public static function cleanRemarks(?string $remarks): ?string
+    {
+        $remarks = $remarks !== null ? trim($remarks) : '';
+
+        return $remarks === '' ? null : mb_substr($remarks, 0, 500);
     }
 
     /**

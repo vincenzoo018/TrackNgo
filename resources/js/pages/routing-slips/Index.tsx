@@ -24,11 +24,17 @@ import {
     Layers,
     ChevronDown,
     ChevronUp,
+    FilePlus2,
+    Inbox,
 } from 'lucide-react';
 import { useState, useMemo } from 'react';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
 import { cn } from '@/lib/utils';
+import CreateDocumentModal from '@/components/trackngo/CreateDocumentModal';
+import { IncomingPaperList } from '@/components/trackngo/IncomingPaperList';
+import type { IncomingPaper } from '@/components/trackngo/IncomingPaperList';
 import { RoutingSlipModal } from '@/components/trackngo/RoutingSlipModal';
+import { ScanQrModal } from '@/components/trackngo/ScanQrModal';
 import TablePagination from '@/components/trackngo/TablePagination';
 import TabNavigation, { TabItem } from '@/components/trackngo/TabNavigation';
 import TableActionButtons from '@/components/trackngo/TableActionButtons';
@@ -109,6 +115,11 @@ type Props = {
     routingSlips?: RoutingSlipItem[];
     timelineGroups?: DocumentTimelineGroup[];
     departments?: DepartmentOption[];
+    /** Paper-only documents on their way to this user, not scanned in yet */
+    incomingPaper?: IncomingPaper[];
+    /** For "Create Routing Slip" (the filing form without the file) */
+    documentTypes?: any[];
+    users?: any[];
     isFullAccess?: boolean;
     currentRole?: string;
     userRoleName?: string;
@@ -126,6 +137,9 @@ export default function RoutingSlipsIndex({
     routingSlips = [],
     timelineGroups = [],
     departments = [],
+    incomingPaper = [],
+    documentTypes = [],
+    users = [],
     isFullAccess = false,
     currentRole = 'receiving',
     userRoleName = 'Staff',
@@ -133,6 +147,9 @@ export default function RoutingSlipsIndex({
     metrics: initialMetrics,
 }: Props) {
     const [viewMode, setViewMode] = useState<'timeline' | 'table'>('timeline');
+    // Paper-only documents: create a slip for paper that will not be uploaded, and scan slips in on receipt
+    const [scanOpen, setScanOpen] = useState(false);
+    const [createOpen, setCreateOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState('all');
     const [actionFilter, setActionFilter] = useState('all');
@@ -303,6 +320,15 @@ export default function RoutingSlipsIndex({
         });
     }, [timelineGroups, searchQuery, statusFilter, actionFilter, deptFilter]);
 
+    // Incoming paper, narrowed by the search box
+    const filteredIncoming = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) return incomingPaper;
+        return incomingPaper.filter((item) =>
+            [item.tracking_number, item.reference_number, item.title, item.from_name, item.from_office, item.paper_contents]
+                .some((value) => (value || '').toLowerCase().includes(q)));
+    }, [incomingPaper, searchQuery]);
+
     // Pagination for Table view
     const totalPages = Math.ceil(filteredSlips.length / pageSize) || 1;
     const paginatedSlips = useMemo(() => {
@@ -421,6 +447,23 @@ export default function RoutingSlipsIndex({
                     </div>
 
                     <div className="flex items-center gap-2.5 flex-wrap">
+                        <button
+                            type="button"
+                            onClick={() => setScanOpen(true)}
+                            className="inline-flex items-center gap-2 px-4 py-2 text-[14px] font-medium text-white bg-[#0066cc] hover:bg-[#005bb5] rounded-lg transition-all shadow-xs hover:shadow-sm"
+                        >
+                            <QrCode className="h-4 w-4 shrink-0" />
+                            Scan QR
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setCreateOpen(true)}
+                            className="inline-flex items-center gap-2 px-4 py-2 text-[14px] font-medium text-[#0066cc] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors shadow-xs"
+                        >
+                            <FilePlus2 className="h-4 w-4 shrink-0" />
+                            Create Routing Slip
+                        </button>
+
                         {/* View Switcher Segmented Control */}
                         <div className="inline-flex items-center p-1 bg-[var(--tng-slate-100)] rounded-lg border border-[var(--tng-slate-200)] shadow-2xs">
                             <button
@@ -492,6 +535,8 @@ export default function RoutingSlipsIndex({
                         { id: 'active', label: 'Active', icon: <Clock className="h-4 w-4 text-emerald-600" />, count: metrics.active },
                         { id: 'completed', label: 'Completed', icon: <CheckCircle2 className="h-4 w-4 text-indigo-600" />, count: metrics.completed },
                         { id: 'returned', label: 'Returned', icon: <RotateCcw className="h-4 w-4 text-amber-600" />, count: metrics.returned },
+                        // Paper-only documents sent to this user that have not been scanned in yet
+                        { id: 'incoming', label: 'Incoming', icon: <Inbox className="h-4 w-4 text-indigo-600" />, count: incomingPaper.length },
                     ]}
                     activeTab={statusFilter}
                     onChange={filterBy(setStatusFilter)}
@@ -538,8 +583,10 @@ export default function RoutingSlipsIndex({
                     <DateRangeSelect value={dateRangeFilter} onChange={filterBy(setDateRangeFilter)} />
                 </FilterToolbar>
 
-                {/* ── View Presentation: Timeline View or Table View ────────── */}
-                {viewMode === 'timeline' ? (
+                {/* ── View Presentation: Incoming paper, Timeline View or Table View ────────── */}
+                {statusFilter === 'incoming' ? (
+                    <IncomingPaperList items={filteredIncoming} currentRole={currentRole} onScan={() => setScanOpen(true)} />
+                ) : viewMode === 'timeline' ? (
                     /* ── TIMELINE VIEW (Document Hop Paths & SLA Tracking) ── */
                     <div className="tng-snap space-y-6">
                         {filteredTimelineGroups.length > 0 ? (
@@ -927,6 +974,20 @@ export default function RoutingSlipsIndex({
                 onClose={() => setSelectedSlip(null)}
                 slip={selectedSlip}
                 currentRole={currentRole}
+            />
+
+            {/* ── Paper-only documents: scan a slip in, or create one for paper that is not uploaded ── */}
+            <ScanQrModal isOpen={scanOpen} onClose={() => setScanOpen(false)} onReceived={() => router.reload()} />
+            <CreateDocumentModal
+                isOpen={createOpen}
+                onClose={() => {
+                    setCreateOpen(false);
+                    router.reload();
+                }}
+                departments={departments}
+                documentTypes={documentTypes}
+                users={users}
+                paperOnly
             />
         </TrackngoLayout>
     );

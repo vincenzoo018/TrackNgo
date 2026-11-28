@@ -3,6 +3,7 @@ import { ConfirmActionModal } from '@/components/trackngo/ConfirmActionModal';
 import { DocumentDetailView, actionButton } from '@/components/trackngo/DocumentDetailView';
 import { ForwardModal } from '@/components/trackngo/ForwardModal';
 import { HolderStatusCard } from '@/components/trackngo/HolderStatusCard';
+import { PaperRouteActions } from '@/components/trackngo/PaperRouteActions';
 import { ReturnModal } from '@/components/trackngo/ReturnModal';
 import { SuccessModal } from '@/components/trackngo/SuccessModal';
 import type { DocumentPage } from '@/hooks/use-document-page';
@@ -60,6 +61,11 @@ export function RouteActions({ page, isHolder }: { page: DocumentPage; isHolder:
     const { doc, users, auth } = page;
     const info = doc.route_info ?? {};
     const status = String(doc.status || '').toLowerCase();
+
+    // Paper-only: received by scanning the routing slip QR, then forwarded / returned with remarks
+    if (doc.is_physical) {
+        return <PaperRouteActions page={page} isHolder={isHolder} />;
+    }
 
     if (CLOSED_STATUSES.includes(status)) {
         return (

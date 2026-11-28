@@ -63,6 +63,11 @@ Route::middleware(['auth', 'active'])->group(function () {
 
         // Where the paper original is kept: the holder of an internal document records it from the document page
         Route::post('/documents/{id}/physical-location', [\App\Http\Controllers\Receiving\DocumentLookupController::class, 'storePhysicalLocation'])->whereNumber('id')->name('documents.physicalLocation');
+
+        // Paper-only documents: the in-app QR scanner, "Document Received", and the printable routing slip / sticker
+        Route::get('/api/paper/lookup', [\App\Http\Controllers\PaperRoutingController::class, 'lookup'])->middleware('throttle:60,1')->name('paper.lookup');
+        Route::post('/documents/{id}/paper-receive', [\App\Http\Controllers\PaperRoutingController::class, 'receive'])->whereNumber('id')->name('documents.paperReceive');
+        Route::get('/documents/{id}/routing-slip/print', [\App\Http\Controllers\PaperRoutingController::class, 'print'])->whereNumber('id')->name('documents.routingSlipPrint');
     });
 
     // Document files are private: shown only to the people who may open the document
