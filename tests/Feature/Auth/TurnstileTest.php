@@ -2,17 +2,18 @@
 
 namespace Tests\Feature\Auth;
 
+use App\Mail\VerificationCodeMail;
+use App\Models\PasswordResetCode;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Security\Turnstile;
 use Illuminate\Auth\Events\Failed;
-use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Mail;
 use Inertia\Testing\AssertableInertia as Assert;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -206,27 +207,30 @@ class TurnstileTest extends TestCase
 
     public function test_the_forgot_password_form_needs_its_own_token(): void
     {
-        Notification::fake();
+        Mail::fake();
 
-        $this->post(route('password.email'), ['email' => $this->user->email])
+        $this->post(route('password.email'), ['identifier' => $this->user->email])
             ->assertSessionHasErrors(['turnstile_token' => 'Please complete the security check.']);
-        Notification::assertNothingSent();
+        Mail::assertNothingSent();
 
         // A token solved on the login form does not unlock the reset form
         $this->cloudflareAnswers(['action' => 'login']);
-        $this->post(route('password.email'), ['email' => $this->user->email, 'turnstile_token' => 'solved-token'])
+        $this->post(route('password.email'), ['identifier' => $this->user->email, 'turnstile_token' => 'solved-token'])
             ->assertSessionHasErrors('turnstile_token');
-        Notification::assertNothingSent();
+        Mail::assertNothingSent();
+        $this->assertSame(0, PasswordResetCode::count());
     }
 
-    public function test_a_confirmed_token_sends_the_password_reset_link(): void
+    public function test_a_confirmed_token_sends_the_password_reset_code(): void
     {
-        Notification::fake();
+        config(['services.email.enabled' => true, 'mail.default' => 'array']);
+        Mail::fake();
         $this->cloudflareAnswers(['action' => 'password_reset']);
 
-        $this->post(route('password.email'), ['email' => $this->user->email, 'turnstile_token' => 'solved-token'])
+        $this->post(route('password.email'), ['identifier' => $this->user->email, 'turnstile_token' => 'solved-token'])
             ->assertSessionHasNoErrors();
 
-        Notification::assertSentTo($this->user, ResetPassword::class);
+        Mail::assertSent(VerificationCodeMail::class, fn (VerificationCodeMail $mail) => $mail->hasTo($this->user->email));
+        $this->assertSame(1, PasswordResetCode::where('user_id', $this->user->id)->count());
     }
 }

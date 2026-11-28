@@ -19,9 +19,9 @@
                     <tr>
                         <td style="padding:24px; font-size:14px; line-height:1.6;">
                             <p style="margin:0 0 14px;">Good day.</p>
-                            <p style="margin:0 0 10px;">Your TrackNGo verification code is:</p>
+                            <p style="margin:0 0 10px;">{{ $heading }}</p>
                             <p style="margin:0 0 16px; font-size:30px; font-weight:bold; letter-spacing:8px; color:#1e3a5f;">{{ $code }}</p>
-                            <p style="margin:0 0 10px;">It is valid for {{ $minutes }} minutes. If you did not expect this email, you can ignore it.</p>
+                            <p style="margin:0 0 10px;">It is valid for {{ $minutes }} minutes. {{ $note }}</p>
                         </td>
                     </tr>
                     <tr>

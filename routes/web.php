@@ -17,6 +17,16 @@ Route::get('/api/track/{trackingNumber}', [\App\Http\Controllers\DocumentControl
     ->middleware('throttle:30,1')
     ->name('track.public');
 
+// Forgot password: email address or mobile number → 6-digit code (email / SMS) → new password (replaces the reset link)
+Route::middleware('guest')->prefix('forgot-password')->group(function () {
+    Route::get('/', [\App\Http\Controllers\Auth\ForgotPasswordController::class, 'show'])->name('password.request');
+    Route::post('/', [\App\Http\Controllers\Auth\ForgotPasswordController::class, 'send'])->middleware('throttle:password-reset-send')->name('password.email');
+    Route::post('/resend', [\App\Http\Controllers\Auth\ForgotPasswordController::class, 'resend'])->middleware('throttle:password-reset-send')->name('password.resend');
+    Route::post('/verify', [\App\Http\Controllers\Auth\ForgotPasswordController::class, 'verify'])->middleware('throttle:password-reset-check')->name('password.verify-code');
+    Route::post('/reset', [\App\Http\Controllers\Auth\ForgotPasswordController::class, 'reset'])->middleware('throttle:password-reset-check')->name('password.update');
+    Route::post('/restart', [\App\Http\Controllers\Auth\ForgotPasswordController::class, 'restart'])->name('password.restart');
+});
+
 // Authenticated Role Routes
 Route::middleware(['auth', 'active'])->group(function () {
 
@@ -119,8 +129,8 @@ Route::middleware(['auth', 'active'])->group(function () {
     Route::put('/profile/document-pin', [\App\Http\Controllers\ProfileController::class, 'updateDocumentPin'])->name('profile.documentPin');
 
     // One-time codes that prove an account's mobile number / email are real before they are saved
-    Route::post('/contact-verification/send', [\App\Http\Controllers\ContactVerificationController::class, 'send'])->middleware('throttle:12,1')->name('contact-verification.send');
-    Route::post('/contact-verification/check', [\App\Http\Controllers\ContactVerificationController::class, 'check'])->middleware('throttle:30,1')->name('contact-verification.check');
+    Route::post('/contact-verification/send', [\App\Http\Controllers\ContactVerificationController::class, 'send'])->middleware('throttle:contact-code-send')->name('contact-verification.send');
+    Route::post('/contact-verification/check', [\App\Http\Controllers\ContactVerificationController::class, 'check'])->middleware('throttle:contact-code-check')->name('contact-verification.check');
 
     // Pages every processing role (Admin, Receiving, Department Head, Mayor, HR) has under its own prefix:
     // dashboard, its document list (DocumentListController::$listAction), archive, document page and modules

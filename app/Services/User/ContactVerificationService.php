@@ -7,18 +7,15 @@ use App\Models\ContactVerification;
 use App\Models\User;
 use App\Rules\PhilippineMobileNumber;
 use App\Services\Email\EmailService;
+use App\Services\Security\CodeMailer;
 use App\Services\SmsService;
 use App\Support\EmailAddress;
 use App\Support\PhilippineMobile;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
-use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
-use Throwable;
 
 /**
  * Proves an account's mobile number and email address are real before they are saved: a 6-digit code goes to each
@@ -51,7 +48,8 @@ class ContactVerificationService
 
     public function __construct(
         protected SmsService $sms,
-        protected EmailService $emails
+        protected EmailService $emails,
+        protected CodeMailer $mailer
     ) {}
 
     /**
@@ -242,29 +240,6 @@ class ContactVerificationService
     /** @return array{ok: bool, simulated: bool, code: ?string, error: ?string} */
     private function mailCode(string $address, string $code): array
     {
-        if (!$this->emails->configured()) {
-            Log::info("Email simulation: verification code {$code} for {$address}");
-
-            return ['ok' => true, 'simulated' => true, 'code' => $code, 'error' => null];
-        }
-        if (!$this->emails->mailerConfigured()) {
-            return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => 'Email sending is not set up on the server.'];
-        }
-
-        try {
-            Mail::to($address)->send(new VerificationCodeMail($code, self::CODE_MINUTES));
-
-            return ['ok' => true, 'simulated' => false, 'code' => $code, 'error' => null];
-        } catch (TransportExceptionInterface $e) {
-            Log::warning('Verification email failed', ['smtp_code' => $e->getCode()]);
-
-            return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => (int) $e->getCode() >= 500 && !in_array((int) $e->getCode(), [530, 534, 535], true)
-                ? 'The mail server refused this address. Check it and try again.'
-                : 'The code could not be emailed right now. Try again in a moment.'];
-        } catch (Throwable $e) {
-            Log::error('Verification email crashed', ['error' => $e->getMessage()]);
-
-            return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => 'The code could not be emailed right now. Try again in a moment.'];
-        }
+        return $this->mailer->send($address, $code, self::CODE_MINUTES, VerificationCodeMail::PURPOSE_VERIFY);
     }
 }

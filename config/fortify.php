@@ -163,7 +163,9 @@ return [
     'features' => [
         // No public sign-up: HR (Employees) and the Admin (User Accounts) create every account
         // Features::registration(),
-        Features::resetPasswords(),
+        // Forgot password is TrackNGo's own: a 6-digit code by email or SMS instead of Fortify's emailed link
+        // (App\Http\Controllers\Auth\ForgotPasswordController)
+        // Features::resetPasswords(),
         Features::emailVerification(),
         Features::twoFactorAuthentication([
             'confirm' => true,

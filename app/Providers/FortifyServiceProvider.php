@@ -5,7 +5,6 @@ namespace App\Providers;
 use App\Actions\Fortify\CreateNewUser;
 use App\Actions\Fortify\ResetUserPassword;
 use App\Http\Requests\Auth\LoginRequest;
-use App\Http\Requests\Auth\SendPasswordResetLinkRequest;
 use App\Http\Responses\LoginResponse;
 use App\Http\Responses\PasskeyLoginResponse;
 use App\Http\Responses\RegisterResponse;
@@ -23,10 +22,8 @@ use Laravel\Fortify\Contracts\LoginResponse as LoginResponseContract;
 use Laravel\Fortify\Contracts\RegisterResponse as RegisterResponseContract;
 use Laravel\Fortify\Contracts\TwoFactorLoginResponse as TwoFactorLoginResponseContract;
 use Laravel\Fortify\Contracts\VerifyEmailResponse as VerifyEmailResponseContract;
-use Laravel\Fortify\Features;
 use Laravel\Fortify\Fortify;
 use Laravel\Fortify\Http\Requests\LoginRequest as FortifyLoginRequest;
-use Laravel\Fortify\Http\Requests\SendPasswordResetLinkRequest as FortifySendPasswordResetLinkRequest;
 use Laravel\Passkeys\Contracts\PasskeyLoginResponse as PasskeyLoginResponseContract;
 
 class FortifyServiceProvider extends ServiceProvider
@@ -42,9 +39,8 @@ class FortifyServiceProvider extends ServiceProvider
         $this->app->singleton(TwoFactorLoginResponseContract::class, TwoFactorLoginResponse::class);
         $this->app->singleton(VerifyEmailResponseContract::class, VerifyEmailResponse::class);
 
-        // The login and forgot-password forms also carry the Cloudflare Turnstile captcha
+        // The login form also carries the Cloudflare Turnstile captcha (the forgot-password page checks its own)
         $this->app->bind(FortifyLoginRequest::class, LoginRequest::class);
-        $this->app->bind(FortifySendPasswordResetLinkRequest::class, SendPasswordResetLinkRequest::class);
     }
 
     /**
@@ -86,20 +82,11 @@ class FortifyServiceProvider extends ServiceProvider
      */
     private function configureViews(): void
     {
+        // Forgot password is TrackNGo's own code-based page (routes/web.php, ForgotPasswordController)
         Fortify::loginView(fn (Request $request) => Inertia::render('auth/login', [
-            'canResetPassword' => Features::enabled(Features::resetPasswords()),
+            'canResetPassword' => true,
             'status' => $request->session()->get('status'),
             'teamInvitation' => $this->teamInvitation($request),
-            'turnstileSiteKey' => app(Turnstile::class)->siteKey(),
-        ]));
-
-        Fortify::resetPasswordView(fn (Request $request) => Inertia::render('auth/reset-password', [
-            'email' => $request->email,
-            'token' => $request->route('token'),
-        ]));
-
-        Fortify::requestPasswordResetLinkView(fn (Request $request) => Inertia::render('auth/forgot-password', [
-            'status' => $request->session()->get('status'),
             'turnstileSiteKey' => app(Turnstile::class)->siteKey(),
         ]));
 
@@ -136,6 +123,15 @@ class FortifyServiceProvider extends ServiceProvider
                 ($credentialId ?: $request->session()->getId()).'|'.$request->ip(),
             );
         });
+
+        // Forgot password (per address): asking for codes, and checking them / saving the new password.
+        // Named limiters keep their own counters (plain throttle:N,M middleware share one counter per visitor)
+        RateLimiter::for('password-reset-send', fn (Request $request) => Limit::perMinute(5)->by('send|'.$request->ip()));
+        RateLimiter::for('password-reset-check', fn (Request $request) => Limit::perMinute(15)->by('check|'.$request->ip()));
+
+        // Verification codes on the account forms (per signed-in user)
+        RateLimiter::for('contact-code-send', fn (Request $request) => Limit::perMinute(12)->by('send|'.($request->user()?->id ?: $request->ip())));
+        RateLimiter::for('contact-code-check', fn (Request $request) => Limit::perMinute(30)->by('check|'.($request->user()?->id ?: $request->ip())));
     }
 
     /**

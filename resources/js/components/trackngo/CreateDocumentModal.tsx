@@ -4,12 +4,14 @@ import { toast } from 'sonner';
 import { Plus, ScanLine, Loader2, FileText, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, X, Paperclip, Printer, Tag } from 'lucide-react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { ClientInfoSection, ClientInfo, EMPTY_CLIENT, validateClient } from '@/components/trackngo/ClientInfoSection';
-import { extractDocumentText, withTimeout } from '@/lib/ocr';
+import { UPLOAD_OCR_BUDGET_MS, digitizeDocument, withTimeout } from '@/lib/ocr';
+import type { DigitizedDocument } from '@/lib/ocr';
 import { qrDataUrl, useTrackingLink } from '@/lib/qr';
 import { ACCEPTED_FILE_TYPES, acceptFiles, megabytes, useUploadLimits } from '@/lib/upload-files';
 
-// OCR must never block submission: scanned pages and photos take a few seconds each, so cap the wait
-const OCR_TIMEOUT_MS = 120000;
+// OCR must never block submission: scanned pages and photos take several seconds each. Pages past the budget are
+// skipped (what was read is kept); this hard stop only guards against a stuck engine
+const OCR_TIMEOUT_MS = UPLOAD_OCR_BUDGET_MS + 60000;
 
 // Human-readable labels for server validation errors that have no inline slot in the form
 const FIELD_LABELS: Record<string, string> = {
@@ -130,6 +132,8 @@ export default function CreateDocumentModal({
     const [scanMessage, setScanMessage] = useState('Reading document...');
     const [textFound, setTextFound] = useState(true);
     const [ocrComplete, setOcrComplete] = useState(false);
+    // The main file is a searchable PDF made from a scan or photo
+    const [searchable, setSearchable] = useState(false);
     const [isUrgent, setIsUrgent] = useState(false);
     const [isConfidential, setIsConfidential] = useState(false);
     const [step, setStep] = useState<'form' | 'success'>('form');
@@ -240,13 +244,17 @@ export default function CreateDocumentModal({
         || Object.entries(fieldErrors).find(([key]) => key.startsWith('attachments.'))?.[1];
     const clearAttachmentErrors = () => clearErrors(...(Object.keys(fieldErrors).filter(key => key.startsWith('attachments')) as any[]));
 
-    // Real text of the file (PDF text layer, OCR for scans / photos, Word paragraphs); '' if nothing readable
-    const readDocumentText = async (file: File) => {
+    // Real text of the file (PDF text layer, OCR for scans / photos, Word paragraphs), and the file to upload: a scan
+    // or photo with text becomes a searchable PDF. On any failure the original file is kept without text.
+    const readDocument = async (file: File): Promise<DigitizedDocument> => {
         try {
-            return await withTimeout(extractDocumentText(file, file.name, setScanMessage), OCR_TIMEOUT_MS);
+            return await withTimeout(
+                digitizeDocument(file, { onProgress: setScanMessage, maxBytes: maxUploadBytes, deadline: Date.now() + UPLOAD_OCR_BUDGET_MS }),
+                OCR_TIMEOUT_MS,
+            );
         } catch (error) {
             console.error('Error reading document text:', error);
-            return '';
+            return { text: '', file, converted: false, pagesRead: 0, pagesWithText: 0, pagesSkipped: 0 };
         }
     };
 
@@ -294,10 +302,13 @@ export default function CreateDocumentModal({
         setScanMessage('Reading document...');
         setOcrComplete(false);
         setIsScanning(true);
+        setSearchable(false);
         setData('file', file);
 
-        const extractedText = await readDocumentText(file);
+        const digitized = await readDocument(file);
+        const extractedText = digitized.text;
         setTextFound(extractedText.trim().length > 0);
+        setSearchable(digitized.converted);
 
         const generatedTitle = formatFileNameToTitle(file.name);
 
@@ -317,7 +328,8 @@ export default function CreateDocumentModal({
 
         setData(prev => ({
             ...prev,
-            file: file,
+            // The searchable PDF replaces a scan / photo (it looks the same); other files are kept as chosen
+            file: digitized.file,
             ocr_text: extractedText.trim(),
             title: generatedTitle.slice(0, 150), // documents.title is varchar(150)
             type_id: matchedTypeId || prev.type_id
@@ -486,7 +498,9 @@ export default function CreateDocumentModal({
                         </div>
                         <div className="min-w-0">
                             <p className="text-sm font-medium text-emerald-900 truncate">{data.file.name}</p>
-                            <p className="text-[11px] text-emerald-700 mt-0.5">Main document · {megabytes(data.file.size)}</p>
+                            <p className="text-[11px] text-emerald-700 mt-0.5">
+                                Main document · {megabytes(data.file.size)}{searchable && ' · Converted to a searchable PDF'}
+                            </p>
                         </div>
                     </div>
                     <button

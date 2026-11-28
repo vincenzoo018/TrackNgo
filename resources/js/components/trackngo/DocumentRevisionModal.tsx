@@ -1,12 +1,12 @@
 import { router, usePage } from '@inertiajs/react';
 import { FilePlus2, FileText, Loader2, PenLine, UploadCloud } from 'lucide-react';
 import React, { useRef, useState } from 'react';
-import { extractDocumentText, withTimeout } from '@/lib/ocr';
+import { UPLOAD_OCR_BUDGET_MS, digitizeDocument, withTimeout } from '@/lib/ocr';
 import { requestJson } from '@/lib/request';
 import { cn } from '@/lib/utils';
 import { BaseModal, ModalField, ModalPrimaryButton, ModalSecondaryButton } from './BaseModal';
 
-const OCR_TIMEOUT_MS = 120000;
+const OCR_TIMEOUT_MS = UPLOAD_OCR_BUDGET_MS + 60000;
 /** Formats the viewer and signature stamping handle (same as at filing) */
 const ACCEPT = '.pdf,.docx,.png,.jpg,.jpeg';
 const ACCEPTED_NAME = /\.(pdf|docx|png|jpe?g)$/i;
@@ -22,7 +22,10 @@ export function formatBytes(bytes?: number | null): string {
     return `${parseFloat((bytes / Math.pow(1024, i)).toFixed(1))} ${units[i]}`;
 }
 
-/** The corrected file: checked against the server's upload limit, then its text is read (OCR) as at filing */
+/**
+ * The corrected file: checked against the server's upload limit, then its text is read (OCR) as at filing; a scan or
+ * photo with text is replaced by its searchable PDF
+ */
 export function useVersionFile() {
     const { upload } = usePage<any>().props;
     const maxBytes: number = upload?.max_bytes || 10 * 1024 * 1024;
@@ -55,11 +58,18 @@ export function useVersionFile() {
         setFile(picked);
         setOcrText('');
         setReading(true);
-        const text = await withTimeout(extractDocumentText(picked, picked.name), OCR_TIMEOUT_MS).catch(() => '');
+        const digitized = await withTimeout(
+            digitizeDocument(picked, { maxBytes, deadline: Date.now() + UPLOAD_OCR_BUDGET_MS }),
+            OCR_TIMEOUT_MS,
+        ).catch(() => null);
 
         // A file picked meanwhile replaces this one
         if (latest.current === picked) {
-            setOcrText(text.trim());
+            if (digitized?.converted) {
+                setFile(digitized.file);
+            }
+
+            setOcrText((digitized?.text ?? '').trim());
             setReading(false);
         }
     };

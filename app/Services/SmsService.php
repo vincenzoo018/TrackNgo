@@ -47,6 +47,9 @@ class SmsService
     /** notification_type of a verification code (an account's mobile number being checked) */
     public const VERIFICATION = 'verification_code';
 
+    /** notification_type of a forgot-password code */
+    public const PASSWORD_RESET = 'password_reset_code';
+
     private const SWITCHED_OFF = 'SMS notifications are switched off in System Configuration.';
 
     private const BALANCE_CACHE_KEY = 'semaphore:credit-balance';
@@ -101,7 +104,7 @@ class SmsService
             $sms = SmsNotification::findOrFail($id);
 
             // The switches are checked again at send time, so turning SMS off also stops anything still waiting
-            if (!$this->switchedOn() && $sms->notification_type !== self::VERIFICATION) {
+            if (!$this->switchedOn() && !in_array($sms->notification_type, [self::VERIFICATION, self::PASSWORD_RESET], true)) {
                 $sms->update(['status' => SmsNotification::DISABLED, 'next_attempt_at' => null, 'error_message' => self::SWITCHED_OFF]);
 
                 return;
@@ -259,22 +262,24 @@ class SmsService
     }
 
     /**
-     * Send a verification code now (HR / the Administrator is waiting for it at the desk), through Semaphore's OTP
-     * route, which is not delayed behind regular traffic (2 credits per message). The power switch does not apply;
-     * SMS_ENABLED / SMS_DRY_RUN do: in simulation nothing is sent and the code is written to the application log.
-     * The log row in sms_notifications never shows the code.
+     * Send a one-time code now (someone is waiting for it), through Semaphore's OTP route, which is not delayed
+     * behind regular traffic (2 credits per message): account verification codes, and forgot-password codes
+     * ($type PASSWORD_RESET). The power switch does not apply; SMS_ENABLED / SMS_DRY_RUN do: in simulation nothing is
+     * sent and the code is written to the application log. The log row in sms_notifications never shows the code.
      *
      * @return array{ok: bool, simulated: bool, code: ?string, error: ?string} code: the code Semaphore actually sent
      */
-    public function sendVerificationCode(string $local, string $code, int $verificationId, int $send, ?int $userId = null): array
+    public function sendVerificationCode(string $local, string $code, int $verificationId, int $send, ?int $userId = null, string $type = self::VERIFICATION): array
     {
-        $template = 'Your TrackNGo verification code is {otp}. It is valid for 10 minutes.';
+        $template = $type === self::PASSWORD_RESET
+            ? 'Your TrackNGo password reset code is {otp}. It is valid for 10 minutes. Do not share it with anyone.'
+            : 'Your TrackNGo verification code is {otp}. It is valid for 10 minutes.';
         $masked = str_replace('{otp}', '******', $template);
         $record = fn (string $status, ?string $error = null, ?string $messageId = null) => SmsNotification::create([
-            'event_key'           => "verification:{$verificationId}:{$send}",
-            'notification_type'   => self::VERIFICATION,
+            'event_key'           => ($type === self::PASSWORD_RESET ? 'password-reset' : 'verification') . ":{$verificationId}:{$send}",
+            'notification_type'   => $type,
             'user_id'             => $userId,
-            'recipient_name'      => 'Verification code',
+            'recipient_name'      => $type === self::PASSWORD_RESET ? 'Password reset code' : 'Verification code',
             'mobile_number'       => $local,
             'message'             => $masked,
             'provider'            => 'semaphore',

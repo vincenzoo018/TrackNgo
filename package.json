@@ -49,6 +49,7 @@
         "@radix-ui/react-tooltip": "^1.1.8",
         "@tailwindcss/vite": "^4.1.11",
         "@tesseract.js-data/eng": "^1.0.0",
+        "@tesseract.js-data/fil": "^1.0.0",
         "@types/react": "^19.2.0",
         "@types/react-dom": "^19.2.0",
         "@vitejs/plugin-react": "^5.2.0",
