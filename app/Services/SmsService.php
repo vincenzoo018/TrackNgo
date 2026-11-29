@@ -317,7 +317,8 @@ class SmsService
                 $record(SmsNotification::FAILED, $reason);
                 Log::warning('Verification SMS failed', ['verification_id' => $verificationId, 'error' => $this->scrub($reason)]);
 
-                return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => 'The code could not be sent to this number. Check it and try again.'];
+                return ['ok' => false, 'simulated' => false, 'code' => null, 'error' => $this->accountProblem($response)
+                    ?? 'The code could not be sent to this number. Check it and try again.'];
             }
 
             $record(strtolower((string) ($accepted['status'] ?? '')) === 'sent' ? SmsNotification::SENT : SmsNotification::PENDING, null, (string) $accepted['message_id']);
@@ -355,15 +356,18 @@ class SmsService
             return;
         }
 
-        if ($response->status() === 429 || $response->serverError()) {
+        $accepted = $response->successful() ? ($response->json()[0] ?? null) : null;
+        $refused = !is_array($accepted) || empty($accepted['message_id']);
+
+        // Semaphore answers "no approved sender name" with HTTP 500, but it is not an outage: a retry would fail too
+        if (($response->status() === 429 || $response->serverError()) && !($refused && $this->accountProblem($response))) {
             $this->retryOrFail($sms, "Semaphore HTTP {$response->status()}: " . $this->providerError($response));
 
             return;
         }
 
-        $accepted = $response->successful() ? ($response->json()[0] ?? null) : null;
-        if (!is_array($accepted) || empty($accepted['message_id'])) {
-            // Invalid key, no credits, rejected number, ... retrying would not help
+        if ($refused) {
+            // Invalid key, no credits, no approved sender name, rejected number, ... retrying would not help
             $this->fail($sms, "Semaphore rejected the message (HTTP {$response->status()}): " . $this->providerError($response));
 
             return;
@@ -414,6 +418,22 @@ class SmsService
             'sms_id' => $sms->id, 'document_id' => $sms->document_id, 'user_id' => $sms->user_id,
             'type' => $sms->notification_type, 'error' => $this->scrub($reason),
         ]);
+    }
+
+    /**
+     * A refusal caused by the Semaphore account (no approved sender name, no credits, a wrong API key) rather than by
+     * the number: every SMS fails the same way until the account is fixed, so the person sending is told why.
+     */
+    private function accountProblem(Response $response): ?string
+    {
+        $text = strtolower($this->providerError($response));
+
+        return match (true) {
+            str_contains($text, 'sender name') || str_contains($text, 'sendername') => 'SMS cannot be sent yet: the Semaphore sender name is not approved.',
+            str_contains($text, 'balance') || str_contains($text, 'credit')          => 'SMS cannot be sent: the Semaphore account has no credits left.',
+            str_contains($text, 'apikey') || str_contains($text, 'api key')         => 'SMS cannot be sent: the Semaphore API key is not valid.',
+            default                                                                 => null,
+        };
     }
 
     /** Readable error text from a Semaphore response (JSON errors flattened), with the key removed. */

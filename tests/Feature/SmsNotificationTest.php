@@ -497,6 +497,19 @@ class SmsNotificationTest extends TestCase
         $this->assertSame(1, $credits->attempts);
     }
 
+    public function test_no_approved_sender_name_fails_at_once_although_semaphore_answers_http_500(): void
+    {
+        $this->live();
+        Http::fake([self::MESSAGES_URL => Http::response([['senderName' => 'The senderName supplied is not valid']], 500)]);
+
+        $sms = app(SmsService::class)->notify('test', 'sender:1', '09175550123', 'A', 'TrackNGo: sender name');
+
+        $this->assertSame('failed', $sms->refresh()->status);
+        $this->assertSame(1, $sms->attempts);
+        $this->assertNull($sms->next_attempt_at);
+        $this->assertStringContainsString('senderName supplied is not valid', $sms->error_message);
+    }
+
     public function test_workflow_and_in_app_notification_succeed_when_sms_fails(): void
     {
         $this->live();

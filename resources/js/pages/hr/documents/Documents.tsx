@@ -3,29 +3,19 @@ import { useState } from 'react';
 import CreateDocumentModal from '@/components/trackngo/CreateDocumentModal';
 import { DocumentListView } from '@/components/trackngo/DocumentListView';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
-import { isClosedStatus, isCurrentHolder } from '@/lib/document-holder';
-
-type HrCategory = 'employee_records' | 'leave_requests' | 'violations';
-
-// HR Category Classifier (Employee Records, Leave Requests, Violations)
-const classifyHrCategory = (doc: any): HrCategory => {
-    const text = `${doc.title || ''} ${doc.type?.type_name || ''} ${doc.reference_number || ''}`.toLowerCase();
-    if (text.includes('leave') || text.includes('vacation') || text.includes('sick') || text.includes('absence') || text.includes('voucher') || text.includes('requisition') || text.includes('permit') || [4, 7].includes(doc.type_id)) {
-        return 'leave_requests';
-    }
-    if (text.includes('violation') || text.includes('disciplinary') || text.includes('show cause') || text.includes('warning') || text.includes('reprimand') || text.includes('resolution') || text.includes('report') || [5, 6, 8].includes(doc.type_id)) {
-        return 'violations';
-    }
-    return 'employee_records';
-};
+import { describeHolder, isClosedStatus, isCurrentHolder } from '@/lib/document-holder';
 
 export default function HrDocumentsIndex() {
     const { props } = usePage<any>();
     const documents = (props.dbDocuments || []) as any[];
     const departments = (props.dbDepartments || []) as any[];
     const documentTypes = (props.dbDocumentTypes || []) as any[];
+    const users = (props.dbUsers || []) as any[];
     const authUser = props.auth?.user;
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+
+    // Sent: documents HR filed (internal requests, memos, paper slips), wherever they are now
+    const isSentByMe = (doc: any) => String(doc.submitted_by) === String(authUser?.id);
 
     return (
         <TrackngoLayout>
@@ -40,12 +30,16 @@ export default function HrDocumentsIndex() {
                 needsAction={(doc) => !isClosedStatus(doc.status) && isCurrentHolder(doc, authUser)}
                 allLabel="All Records"
                 tabs={[
-                    { id: 'employee_records', label: 'Employee Records', match: (d) => classifyHrCategory(d) === 'employee_records' },
-                    { id: 'leave_requests', label: 'Leave Requests', match: (d) => classifyHrCategory(d) === 'leave_requests' },
-                    { id: 'violations', label: 'Violations', match: (d) => classifyHrCategory(d) === 'violations' },
+                    { id: 'sent', label: 'Sent', match: isSentByMe },
                     // Finished documents (e.g. an internal request approved by the Mayor) stay here for the sender
                     { id: 'completed', label: 'Completed', match: (d) => isClosedStatus(d.status) },
                 ]}
+                // Where a document HR sent is now
+                rowNote={(doc) => isSentByMe(doc) && !isClosedStatus(doc.status) && !isCurrentHolder(doc, authUser) && (
+                    <span className="mt-1 block max-w-[220px] truncate text-[11px] text-slate-500" title={describeHolder(doc, users)}>
+                        With {describeHolder(doc, users)}
+                    </span>
+                )}
                 statusOptions={['Received', 'Ongoing', 'Sent', 'Returned', 'Archived']}
                 createLabel="New Document"
                 onCreate={() => setIsCreateModalOpen(true)}
@@ -57,7 +51,7 @@ export default function HrDocumentsIndex() {
                 onClose={() => setIsCreateModalOpen(false)}
                 departments={departments}
                 documentTypes={documentTypes}
-                users={(props.dbUsers || []) as any[]}
+                users={users}
             />
         </TrackngoLayout>
     );

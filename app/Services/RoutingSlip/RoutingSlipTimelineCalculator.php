@@ -65,14 +65,20 @@ class RoutingSlipTimelineCalculator implements RoutingSlipTimelineCalculatorInte
                     ? Carbon::parse($slip->date_received) 
                     : ($slip->created_at ? Carbon::parse($slip->created_at) : (clone $now));
 
-                if ($nextSlip) {
-                    $nextDate = $nextSlip->date_received 
-                        ? Carbon::parse($nextSlip->date_received) 
+                // A move ends at the document's next move or when the document was finished
+                // (RoutingSlipService::markHopEnds); only the latest move of an open document runs to now
+                $endedAt = $slip->getAttribute('hop_ended_at');
+                if ($endedAt) {
+                    $endDate = Carbon::parse($endedAt);
+                } elseif ($nextSlip) {
+                    $endDate = $nextSlip->date_received
+                        ? Carbon::parse($nextSlip->date_received)
                         : ($nextSlip->created_at ? Carbon::parse($nextSlip->created_at) : (clone $now));
-                    $diffHours = max(0, $slipDate->diffInHours($nextDate));
                 } else {
-                    $diffHours = max(0, $slipDate->diffInHours($now));
+                    $endDate = clone $now;
                 }
+                $isOpen = !$endedAt && !$nextSlip;
+                $diffHours = max(0, $slipDate->diffInHours($endDate));
 
                 $timeSpentDays = round($diffHours / 24, 1);
                 $timeSpentFormatted = $this->formatTimeSpent($diffHours, $timeSpentDays);
@@ -80,9 +86,9 @@ class RoutingSlipTimelineCalculator implements RoutingSlipTimelineCalculatorInte
 
                 if ($isBottleneck) {
                     $bottlenecksCount++;
-                    $bottleneckMessage = "Sat in queue for {$timeSpentDays} days (SLA: {$slaDays} days)";
+                    $bottleneckMessage = ($isOpen ? 'Waiting' : 'Took') . " {$timeSpentDays} days (SLA: {$slaDays} days)";
                 } else {
-                    $bottleneckMessage = "Processed in {$timeSpentFormatted}";
+                    $bottleneckMessage = ($isOpen ? 'Waiting for ' : 'Processed in ') . $timeSpentFormatted;
                 }
 
                 $fromName = RoutingSlipLabels::senderName($slip, $doc);
@@ -100,7 +106,7 @@ class RoutingSlipTimelineCalculator implements RoutingSlipTimelineCalculatorInte
                     targetDepartment: RoutingSlipLabels::recipientDepartment($slip),
                     action: RoutingSlipLabels::action($slip->action),
                     instruction: !$contentsVisible ? DocumentConfidentiality::HIDDEN_REMARKS : ($slip->instruction ?: 'For review and appropriate action.'),
-                    status: RoutingSlipLabels::status($slip->status),
+                    status: RoutingSlipLabels::status($slip->status, !$isOpen),
                     dateReceived: $slipDate->toIso8601String(),
                     formattedDate: $slipDate->format('M d, Y H:i'),
                     timeSpentDays: $timeSpentDays,

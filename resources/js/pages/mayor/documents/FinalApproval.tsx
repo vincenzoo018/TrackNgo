@@ -4,7 +4,7 @@ import { DocumentListView } from '@/components/trackngo/DocumentListView';
 import { ForwardModal } from '@/components/trackngo/ForwardModal';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
 import { csrfHeaders } from '@/lib/csrf';
-import { isCurrentHolder } from '@/lib/document-holder';
+import { describeHolder, isClosedStatus, isCurrentHolder } from '@/lib/document-holder';
 import CreateDocumentModal from './CreateDocumentModal';
 
 export default function MayorFinalApproval() {
@@ -29,6 +29,8 @@ export default function MayorFinalApproval() {
         !isCurrentHolder(doc, authUser) && (doc.route_based || (doc.current_step_index || 1) < 4) &&
         String(doc.submitted_by) !== String(authUser?.id) &&
         !['approved', 'vetoed', 'completed', 'archived', 'returned'].includes(statusOf(doc));
+    // Sent: documents the Mayor filed (internal memos, requests, paper slips), wherever they are now
+    const isSentByMe = (doc: any) => String(doc.submitted_by) === String(authUser?.id);
 
     const showToast = (message: string) => {
         setToastMessage(message);
@@ -38,9 +40,11 @@ export default function MayorFinalApproval() {
     const handleBulkEndorse = async (destType: string, destId: string, remarks: string) => {
         const ids = bulkIds;
         setBulkIds([]);
+
         if (ids.length === 0) {
             return;
         }
+
         showToast(`Endorsing ${ids.length} documents...`);
 
         const results = await Promise.all(ids.map(id =>
@@ -76,11 +80,25 @@ export default function MayorFinalApproval() {
                 needsActionLabel="For Approval"
                 allFilter={(doc) => statusOf(doc) !== 'archived'}
                 tabs={[
+                    { id: 'sent', label: 'Sent', match: isSentByMe },
                     { id: 'approved', label: 'Approved', match: (d) => ['approved', 'completed'].includes(statusOf(d)) },
                 ]}
-                rowNote={(doc) => isWaitingToBeRouted(doc) && (
-                    <span className="mt-1 block text-[11px] font-medium text-amber-700">Waiting to be routed</span>
-                )}
+                rowNote={(doc) => {
+                    if (isWaitingToBeRouted(doc)) {
+                        return <span className="mt-1 block text-[11px] font-medium text-amber-700">Waiting to be routed</span>;
+                    }
+
+                    // Where a document the Mayor sent is now
+                    if (isSentByMe(doc) && !isClosedStatus(doc.status) && !isCurrentHolder(doc, authUser)) {
+                        return (
+                            <span className="mt-1 block max-w-[220px] truncate text-[11px] text-slate-500" title={describeHolder(doc, users)}>
+                                With {describeHolder(doc, users)}
+                            </span>
+                        );
+                    }
+
+                    return null;
+                }}
                 bulkAction={{ label: 'Batch Endorse', run: (ids) => setBulkIds(ids) }}
                 createLabel="Submit Document"
                 onCreate={() => setIsCreateModalOpen(true)}

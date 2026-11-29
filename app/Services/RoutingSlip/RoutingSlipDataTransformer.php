@@ -40,7 +40,7 @@ class RoutingSlipDataTransformer
             instruction: $doc && !$doc->contentsVisibleTo()
                 ? DocumentConfidentiality::HIDDEN_REMARKS
                 : ($slip->instruction ?: 'For review and appropriate action.'),
-            status: RoutingSlipLabels::status($slip->status),
+            status: RoutingSlipLabels::status($slip->status, $slip->getAttribute('hop_ended_at') !== null),
             date: $createdAt->toIso8601String(),
             formattedDate: $createdAt->format('Y-m-d'),
             formattedDatetime: $createdAt->format('M d, Y h:i A'),
