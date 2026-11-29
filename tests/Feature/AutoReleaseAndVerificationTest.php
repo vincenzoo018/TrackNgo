@@ -336,6 +336,20 @@ class AutoReleaseAndVerificationTest extends TestCase
         Mail::assertSent(VerificationCodeMail::class, 1);
     }
 
+    public function test_hr_is_told_when_the_semaphore_account_cannot_send_yet(): void
+    {
+        config(['services.sms.enabled' => true, 'services.sms.dry_run' => false]);
+        // Semaphore's real reply while the account's sender name is still waiting for approval
+        Http::fake([self::OTP_URL => Http::response([['senderName' => 'No active sender name found. Please apply for a sender name before sending messages.']], 500)]);
+
+        $this->actingAs($this->hr)->postJson('/contact-verification/send', ['channel' => 'mobile', 'value' => '09184729361'])
+            ->assertStatus(422)
+            ->assertJsonPath('errors.mobile_number.0', 'SMS cannot be sent yet: the Semaphore sender name is not approved.');
+        $log = SmsNotification::where('notification_type', 'verification_code')->sole();
+        $this->assertSame('failed', $log->status);
+        $this->assertStringContainsString('No active sender name', $log->error_message);
+    }
+
     public function test_a_changed_contact_is_verified_on_edits_and_in_the_profile(): void
     {
         $edit = fn (User $user, array $changes) => $changes + [

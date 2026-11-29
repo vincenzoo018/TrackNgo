@@ -85,7 +85,7 @@ export function IncomingPaperList({
                                 className="odd:bg-white even:bg-slate-50/75 hover:bg-blue-50/40"
                             >
                                 <td className="px-4 py-3">
-                                    <span className="inline-block rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[13px] text-[#0066cc]">
+                                    <span className="font-mono text-[13px] text-slate-800">
                                         {item.tracking_number ||
                                             item.reference_number}
                                     </span>

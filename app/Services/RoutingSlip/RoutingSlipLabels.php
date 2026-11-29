@@ -53,13 +53,16 @@ final class RoutingSlipLabels
         };
     }
 
-    /** Completed / Returned / Active (pending, active and received slips are all still active). */
-    public static function status(?string $status): string
+    /**
+     * Completed / Returned / Active. Pending, active and received slips are still active until the document makes its
+     * next move or is finished ($ended, RoutingSlipService::markHopEnds); slips are not closed one by one.
+     */
+    public static function status(?string $status, bool $ended = false): string
     {
         return match (strtolower($status ?? 'pending')) {
             'completed' => 'Completed',
             'returned'  => 'Returned',
-            default     => 'Active',
+            default     => $ended ? 'Completed' : 'Active',
         };
     }
 }

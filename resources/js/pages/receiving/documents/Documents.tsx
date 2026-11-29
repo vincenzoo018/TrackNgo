@@ -17,42 +17,42 @@ export default function ReceivingDocumentsIndex() {
 
     /**
      * Receiving Clerk buckets:
-     *  - Sent:      documents this clerk filed & dispatched (external step 1 → Department Head)
-     *  - Received:  documents sitting with the clerk (approved for release, etc.)
-     *  - Forwarded: documents the clerk routed on to another office
+     *  - Received:  documents with the clerk (e.g. approved and back for release)
+     *  - Sent:      external documents filed at Receiving that are now with another office
      *  - Internal:  staff documents (registered automatically), monitored for status and location only
-     *  - Returned:  documents returned for revision
+     *  - Returned:  documents returned for revision ("Returned to Me" tab)
      */
-    const classifyDoc = (doc: any): 'received' | 'sent' | 'forwarded' | 'internal' | 'returned' | null => {
+    const classifyDoc = (doc: any): 'received' | 'sent' | 'internal' | 'returned' | null => {
         const s = (doc.status || '').toLowerCase();
+
         if (['completed', 'archived', 'vetoed'].includes(s)) {
             return null;
         }
+
         if (doc.is_internal) {
             return 'internal';
         }
+
         if (s === 'returned') {
             return 'returned';
         }
-        if (authUserId && String(doc.submitted_by) === authUserId) {
-            return 'sent';
-        }
+
         if (String(doc.current_holder_id ?? '') === authUserId ||
             ['received', 'pending', 'pending_registration', 'approved'].includes(s)) {
             return 'received';
         }
-        if (['forwarded', 'in_transit', 'registered', 'sent', 'endorsed', 'accepted', 'ongoing'].includes(s)) {
-            return 'forwarded';
-        }
-        return null;
+
+        return 'sent';
     };
 
     // Waiting on the clerk: held by them (e.g. approved and back for release); internal documents never are
     const needsAction = (doc: any) => {
         const s = (doc.status || '').toLowerCase();
+
         if (isClosedStatus(s) || doc.is_internal) {
             return false;
         }
+
         return isCurrentHolder(doc, authUser) || ['submitted', 'pending_registration'].includes(s);
     };
 
@@ -70,7 +70,6 @@ export default function ReceivingDocumentsIndex() {
                 tabs={[
                     { id: 'received', label: 'Received', match: (d) => classifyDoc(d) === 'received' },
                     { id: 'sent', label: 'Sent', match: (d) => classifyDoc(d) === 'sent' },
-                    { id: 'forwarded', label: 'Forwarded', match: (d) => classifyDoc(d) === 'forwarded' },
                     { id: 'internal', label: 'Internal', match: (d) => classifyDoc(d) === 'internal' },
                 ]}
                 // Where an internal document is now
