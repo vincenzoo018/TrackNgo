@@ -1,4 +1,4 @@
-import { Head, Link, router, useForm } from '@inertiajs/react';
+import { Head, router, useForm } from '@inertiajs/react';
 import { REGEXP_ONLY_DIGITS } from 'input-otp';
 import { AlertCircle, ArrowLeft, ArrowRight, AtSign, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, Mail, Smartphone } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -7,6 +7,7 @@ import AuthShell, { authIconClass, authInputClass, authPrimaryButton } from '@/c
 import TurnstileWidget from '@/components/turnstile-widget';
 import type { TurnstileHandle } from '@/components/turnstile-widget';
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp';
+import { cn } from '@/lib/utils';
 
 /**
  * Forgot password (App\Http\Controllers\Auth\ForgotPasswordController): email address or mobile number → the 6-digit
@@ -91,8 +92,8 @@ function IdentifyStep({ turnstileSiteKey }: { turnstileSiteKey?: string | null }
 
     return (
         <>
-            <h2 className="text-[28px] font-bold leading-tight tracking-tight text-slate-900">Forgot password?</h2>
-            <p className="mt-2 text-[15px] text-slate-500">Enter the email address or mobile number on your account and we&rsquo;ll send you a 6-digit code.</p>
+            <h2 className="text-center text-[28px] font-bold leading-tight tracking-tight text-[var(--tng-blue-800)]">Reset your password</h2>
+            <p className="mt-2 text-center text-[15px] text-slate-500">Enter the email address or mobile number on your account and we&rsquo;ll send you a 6-digit code.</p>
 
             <form onSubmit={submit} className="mt-8 space-y-5" noValidate>
                 <div>
@@ -115,7 +116,7 @@ function IdentifyStep({ turnstileSiteKey }: { turnstileSiteKey?: string | null }
                             placeholder="name@mati.gov.ph or 09XXXXXXXXX"
                             aria-invalid={errors.identifier ? 'true' : 'false'}
                             aria-describedby={errors.identifier ? 'identifier-error' : undefined}
-                            className={`${authInputClass} pr-3.5`}
+                            className={authInputClass}
                         />
                     </div>
                     <FieldError id="identifier-error" message={errors.identifier} />
@@ -195,11 +196,11 @@ function CodeStep({ channel, display, resendIn, status }: Pick<Props, 'channel' 
 
     return (
         <>
-            <div className="mb-5 grid h-12 w-12 place-items-center rounded-full bg-[var(--tng-blue-50)] text-[var(--tng-blue-700)]">
+            <div className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-full bg-[var(--tng-blue-50)] text-[var(--tng-blue-700)]">
                 {channel === 'mobile' ? <Smartphone className="h-5 w-5" aria-hidden="true" /> : <Mail className="h-5 w-5" aria-hidden="true" />}
             </div>
-            <h2 className="text-[28px] font-bold leading-tight tracking-tight text-slate-900">Check your {channel === 'mobile' ? 'phone' : 'email'}</h2>
-            <p className="mt-2 text-[15px] text-slate-500">
+            <h2 className="text-center text-[28px] font-bold leading-tight tracking-tight text-[var(--tng-blue-800)]">Check your {channel === 'mobile' ? 'phone' : 'email'}</h2>
+            <p className="mt-2 text-center text-[15px] text-slate-500">
                 If an account uses <span className="font-medium text-slate-700">{display}</span>, we sent a 6-digit code to it. It is valid for 10 minutes.
             </p>
 
@@ -231,7 +232,7 @@ function CodeStep({ channel, display, resendIn, status }: Pick<Props, 'channel' 
                                 <InputOTPSlot
                                     key={index}
                                     index={index}
-                                    className={`h-12 w-12 rounded-lg border text-lg font-semibold first:rounded-lg last:rounded-lg ${errors.code ? 'border-red-400' : 'border-slate-300'}`}
+                                    className={`h-12 w-12 rounded-2xl border bg-[#eef3fb] text-lg font-semibold text-slate-900 first:rounded-2xl first:border-l last:rounded-2xl ${errors.code ? 'border-red-400 bg-white' : 'border-transparent'}`}
                                 />
                             ))}
                         </InputOTPGroup>
@@ -313,13 +314,13 @@ function PasswordStep({ passwordHint }: Pick<Props, 'passwordHint'>) {
                     }}
                     placeholder={placeholder}
                     aria-invalid={name === 'password' && errors.password ? 'true' : 'false'}
-                    className={`${authInputClass} pr-11`}
+                    className={cn(authInputClass, 'pr-12')}
                 />
                 {name === 'password' && (
                     <button
                         type="button"
                         onClick={() => setShow(!show)}
-                        className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
+                        className="absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 cursor-pointer place-items-center rounded-full text-slate-400 transition-colors hover:bg-white hover:text-slate-600"
                         aria-label={show ? 'Hide passwords' : 'Show passwords'}
                         tabIndex={-1}
                     >
@@ -332,11 +333,11 @@ function PasswordStep({ passwordHint }: Pick<Props, 'passwordHint'>) {
 
     return (
         <>
-            <div className="mb-5 grid h-12 w-12 place-items-center rounded-full bg-emerald-50 text-emerald-600">
+            <div className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-full bg-emerald-50 text-emerald-600">
                 <KeyRound className="h-5 w-5" aria-hidden="true" />
             </div>
-            <h2 className="text-[28px] font-bold leading-tight tracking-tight text-slate-900">Set a new password</h2>
-            <p className="mt-2 text-[15px] text-slate-500">Code confirmed. Choose a new password for your account.</p>
+            <h2 className="text-center text-[28px] font-bold leading-tight tracking-tight text-[var(--tng-blue-800)]">Set a new password</h2>
+            <p className="mt-2 text-center text-[15px] text-slate-500">Code confirmed. Choose a new password for your account.</p>
 
             <form onSubmit={submit} className="mt-8 space-y-5" noValidate>
                 {field('password', 'New password', 'Enter a new password')}
@@ -360,16 +361,14 @@ function PasswordStep({ passwordHint }: Pick<Props, 'passwordHint'>) {
 
 export default function ForgotPassword({ step, channel, display, resendIn, status = null, passwordHint, turnstileSiteKey = null }: Props) {
     return (
-        <AuthShell>
+        <AuthShell
+            panel={{
+                heading: 'Forgot your password?',
+                text: 'We will send a 6-digit code to the email address or mobile number on your account.',
+                action: { label: 'Back to log in', href: '/login', icon: <ArrowLeft className="h-4 w-4" aria-hidden="true" /> },
+            }}
+        >
             <Head title="Forgot password — TrackNGo Mati" />
-
-            <Link
-                href="/login"
-                className="mb-8 inline-flex items-center gap-1.5 rounded text-[13px] font-medium text-slate-500 transition-colors hover:text-[var(--tng-blue-700)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tng-blue-600)]"
-            >
-                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                Back to log in
-            </Link>
 
             <StepIndicator step={step} />
 

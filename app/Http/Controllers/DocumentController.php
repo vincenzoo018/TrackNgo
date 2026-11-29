@@ -544,6 +544,7 @@ class DocumentController extends Controller
     private const BROWSER_LOGGED_ACTIONS = [
         'ocr_txt'  => ['Exported', 'OCR text exported as a .txt file.'],
         'ocr_json' => ['Exported', 'OCR text exported as a .json file.'],
+        'ocr_docx' => ['Exported', 'Text read by Area OCR exported as a Word (.docx) file.'],
     ];
 
     public function logAction(Request $request, $id): JsonResponse

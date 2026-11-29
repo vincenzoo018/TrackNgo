@@ -311,9 +311,12 @@ class AccountAndAccessTest extends TestCase
         $this->actingAs($this->engineer)->postJson("/documents/{$doc->document_id}/log-action", ['action' => 'Approve', 'description' => 'Approved by the Mayor'])
             ->assertUnprocessable();
         $this->actingAs($this->engineer)->postJson("/documents/{$doc->document_id}/log-action", ['event' => 'ocr_txt'])->assertOk();
+        // Area OCR's "Download Word" is recorded too
+        $this->actingAs($this->engineer)->postJson("/documents/{$doc->document_id}/log-action", ['event' => 'ocr_docx'])->assertOk();
 
         $this->assertFalse(AuditTrail::where('description', 'Approved by the Mayor')->exists());
         $this->assertTrue(AuditTrail::where('document_id', $doc->document_id)->where('description', 'OCR text exported as a .txt file.')->exists());
+        $this->assertTrue(AuditTrail::where('document_id', $doc->document_id)->where('description', 'Text read by Area OCR exported as a Word (.docx) file.')->exists());
     }
 
     public function test_reference_numbers_never_repeat(): void

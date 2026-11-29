@@ -24,9 +24,10 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { csrfHeaders } from '@/lib/csrf';
+import { AreaTextModal } from '@/components/trackngo/AreaTextModal';
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
 import { SignatureStampLayer } from '@/components/trackngo/SignatureStampLayer';
-import { extractTextFromUrl, ocrImage } from '@/lib/ocr';
+import { extractTextFromUrl, readPdfArea } from '@/lib/ocr';
 // Legacy PDF.js build with the bundled worker (see lib/pdfjs.ts)
 import * as pdfjsLib from '@/lib/pdfjs';
 import type { SignatureBlock } from '@/lib/signed-pdf';
@@ -225,6 +226,10 @@ export default function IntegratedDocumentViewer({
     const [areaStart, setAreaStart] = useState<{ x: number; y: number } | null>(null);
     const [selectionBox, setSelectionBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
     const [areaOcrResult, setAreaOcrResult] = useState<string | null>(null);
+    // Shown on the selection when the area holds no readable text
+    const [areaOcrNotice, setAreaOcrNotice] = useState<string | null>(null);
+    // Each Area OCR run opens a fresh result dialog
+    const [areaOcrRun, setAreaOcrRun] = useState(0);
     const [isAreaScanning, setIsAreaScanning] = useState<boolean>(false);
 
     // References
@@ -536,7 +541,7 @@ export default function IntegratedDocumentViewer({
     };
 
     // The audit trail records the export; the server words the entry (nothing is written as typed in the browser)
-    const logExportAction = (event: 'ocr_txt' | 'ocr_json') => {
+    const logExportAction = (event: 'ocr_txt' | 'ocr_json' | 'ocr_docx') => {
         if (!documentId) return;
         void fetch(`/documents/${documentId}/log-action`, {
             method: 'POST',
@@ -575,6 +580,7 @@ export default function IntegratedDocumentViewer({
         setAreaStart({ x: startX, y: startY });
         setSelectionBox(null);
         setAreaOcrResult(null);
+        setAreaOcrNotice(null);
         setActiveInlineSelection(null);
     };
 
@@ -604,59 +610,38 @@ export default function IntegratedDocumentViewer({
         }
     };
 
-    // Run OCR on Marquee Area Selection: the PDF text layer when the area has one, otherwise real OCR of that area
+    // Area OCR: the box drawn on the page is read from the file itself at up to 300 dpi (not from the screen), cleaned,
+    // its curved lines straightened, and shown as paragraphs to correct, copy or download (see readPdfArea)
     const handleRunOcrOnArea = async () => {
-        if (!selectionBox) return;
+        if (!selectionBox || !pdfDocRef.current) return;
 
         setIsAreaScanning(true);
-
-        const intersectingItems = pageTextItems.filter(item => {
-            const itemRight = item.x + item.width;
-            const itemBottom = item.y + item.height;
-            const boxRight = selectionBox.x + selectionBox.width;
-            const boxBottom = selectionBox.y + selectionBox.height;
-
-            return !(
-                itemRight < selectionBox.x ||
-                item.x > boxRight ||
-                itemBottom < selectionBox.y ||
-                item.y > boxBottom
-            );
-        });
-
+        setAreaOcrNotice(null);
         let extracted = '';
+
         try {
-            if (intersectingItems.length > 0 && !intersectingItems[0].id.startsWith('synthetic')) {
-                extracted = intersectingItems.map(i => i.str).join(' ');
-            } else if (canvasRef.current) {
-                // Crop the rendered page (canvas pixels include the device pixel ratio) and OCR it
-                const source = canvasRef.current;
-                const ratio = source.width / (source.clientWidth || source.width);
-                const crop = document.createElement('canvas');
-                crop.width = Math.max(1, Math.round(selectionBox.width * ratio));
-                crop.height = Math.max(1, Math.round(selectionBox.height * ratio));
-                crop.getContext('2d')?.drawImage(source, selectionBox.x * ratio, selectionBox.y * ratio, crop.width, crop.height, 0, 0, crop.width, crop.height);
-                extracted = (await ocrImage(crop)).replace(/\s+/g, ' ').trim();
-            }
+            const page = await pdfDocRef.current.getPage(pageNumber);
+            const viewport = page.getViewport({ scale });
+            const [ax, ay] = viewport.convertToPdfPoint(selectionBox.x, selectionBox.y);
+            const [bx, by] = viewport.convertToPdfPoint(selectionBox.x + selectionBox.width, selectionBox.y + selectionBox.height);
+            extracted = await readPdfArea(page, {
+                x0: Math.min(ax, bx), y0: Math.min(ay, by), x1: Math.max(ax, bx), y1: Math.max(ay, by),
+            });
         } catch (err) {
             console.error('Area OCR failed:', err);
         }
 
-        if (!extracted) {
-            extracted = 'No readable text in the selected area.';
+        setIsAreaScanning(false);
+
+        if (!extracted.trim()) {
+            setAreaOcrNotice('No readable text in the selected area.');
+
+            return;
         }
 
+        setAreaOcrRun((run) => run + 1);
         setAreaOcrResult(extracted);
-        setIsAreaScanning(false);
-        if (onTextSelect) {
-            onTextSelect(extracted);
-        }
-        setActiveInlineSelection({
-            text: extracted,
-            x: selectionBox.x,
-            y: selectionBox.y,
-            width: selectionBox.width,
-        });
+        onTextSelect?.(extracted);
     };
 
     // DOM Native Text Selection Handler
@@ -1146,25 +1131,17 @@ export default function IntegratedDocumentViewer({
                                             className="flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 bg-[var(--tng-blue-600)] hover:bg-[var(--tng-blue-700)] text-white font-medium transition-colors"
                                         >
                                             {isAreaScanning ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                                            <span>Run OCR</span>
+                                            <span>{isAreaScanning ? 'Reading…' : 'Run OCR'}</span>
                                         </button>
 
-                                        {areaOcrResult && onAddAnchoredComment && (
-                                            <button
-                                                type="button"
-                                                onClick={() => onAddAnchoredComment(areaOcrResult)}
-                                                className="flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 hover:bg-slate-800 text-slate-200 transition-colors"
-                                            >
-                                                <MessageSquareQuote className="h-3.5 w-3.5 text-blue-400" />
-                                                <span>Comment</span>
-                                            </button>
-                                        )}
+                                        {areaOcrNotice && !isAreaScanning && <span className="px-1.5 text-amber-300">{areaOcrNotice}</span>}
 
                                         <button
                                             type="button"
                                             onClick={() => {
                                                 setSelectionBox(null);
                                                 setAreaOcrResult(null);
+                                                setAreaOcrNotice(null);
                                             }}
                                             className="p-1 rounded-[4px] hover:bg-slate-800 text-slate-400 hover:text-white"
                                             title="Dismiss selection"
@@ -1172,41 +1149,6 @@ export default function IntegratedDocumentViewer({
                                             <X className="h-3.5 w-3.5" />
                                         </button>
                                     </div>
-
-                                    {/* Popover showing extracted area OCR text */}
-                                    {areaOcrResult && (
-                                        <div
-                                            className="absolute top-full left-0 mt-2 w-72 rounded-[8px] border border-slate-200 bg-white p-3 shadow-2xl z-30 text-slate-800 text-[13px]"
-                                            onMouseDown={(e) => e.stopPropagation()}
-                                        >
-                                            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Extracted Text</p>
-                                            <p className="text-[13px] text-slate-700 bg-slate-50 p-2.5 rounded-[6px] border border-slate-100 mb-2 leading-relaxed max-h-28 overflow-y-auto">
-                                                {areaOcrResult}
-                                            </p>
-                                            <div className="flex items-center justify-end gap-2 text-[12px]">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        navigator.clipboard.writeText(areaOcrResult);
-                                                        setCopiedText(true);
-                                                        setTimeout(() => setCopiedText(false), 2000);
-                                                    }}
-                                                    className="px-2.5 py-1 rounded-[6px] border border-slate-200 hover:bg-slate-50 text-slate-600 transition-colors"
-                                                >
-                                                    {copiedText ? 'Copied' : 'Copy'}
-                                                </button>
-                                                {onAddAnchoredComment && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => onAddAnchoredComment(areaOcrResult)}
-                                                        className="px-3 py-1 rounded-[6px] bg-[var(--tng-blue-600)] text-white font-medium hover:bg-[var(--tng-blue-700)] transition-colors"
-                                                    >
-                                                        Add Comment
-                                                    </button>
-                                                )}
-                                            </div>
-                                        </div>
-                                    )}
                                 </div>
                             )}
                         </div>
@@ -1256,6 +1198,19 @@ export default function IntegratedDocumentViewer({
                 .tng-text-layer span.tng-saved-highlight { background: rgba(250, 204, 21, 0.38); border-radius: 2px; }
                 mark.tng-saved-mark { background: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px; padding: 0 1px; }
             `}</style>
+
+            <AreaTextModal
+                key={areaOcrRun}
+                text={areaOcrResult}
+                fileName={fileName}
+                pageNumber={pageNumber}
+                onClose={() => setAreaOcrResult(null)}
+                onComment={onAddAnchoredComment ? (text) => {
+                    setAreaOcrResult(null);
+                    onAddAnchoredComment(text);
+                } : undefined}
+                onDownloaded={() => logExportAction('ocr_docx')}
+            />
 
             {canDownload && (
                 <ExportPasswordModal
