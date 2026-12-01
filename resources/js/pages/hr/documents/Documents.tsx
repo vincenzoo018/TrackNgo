@@ -31,8 +31,7 @@ export default function HrDocumentsIndex() {
                 allLabel="All Records"
                 tabs={[
                     { id: 'sent', label: 'Sent', match: isSentByMe },
-                    // Finished documents (e.g. an internal request approved by the Mayor) stay here for the sender
-                    { id: 'completed', label: 'Completed', match: (d) => isClosedStatus(d.status) },
+                    // Finished documents: the Archived page in the sidebar (a "Completed" tab here repeated it)
                 ]}
                 // Where a document HR sent is now
                 rowNote={(doc) => isSentByMe(doc) && !isClosedStatus(doc.status) && !isCurrentHolder(doc, authUser) && (

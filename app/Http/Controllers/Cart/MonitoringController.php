@@ -15,13 +15,17 @@ class MonitoringController extends Controller
         protected CartMonitoringService $monitoring
     ) {}
 
-    /** Read-only list of every document with its location, handler, stage and processing time. */
+    /**
+     * Every document with its location, handler, stage, processing time and overdue notice (Follow up / Close notice).
+     * The former "Overdue Documents" board was merged into this page in Dec 2026.
+     */
     public function index(Request $request): Response
     {
         return Inertia::render('cart/monitoring/Index', [
             'rows'    => $this->monitoring->rows(),
             'options' => $this->monitoring->filterOptions(),
-            'initial' => $request->only(['view', 'search']),
+            'rules'   => $this->monitoring->rules(),
+            'initial' => $request->only(['view', 'search', 'status', 'sort']),
         ]);
     }
 

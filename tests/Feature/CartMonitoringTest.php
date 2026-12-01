@@ -327,6 +327,7 @@ class CartMonitoringTest extends TestCase
 
         $this->get('/cart/monitoring')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page
             ->component('cart/monitoring/Index')
+            ->has('rules')
             ->has('rows', 1)
             ->where('rows.0.monitor_status', 'escalated')
             ->where('rows.0.current_handler', $this->handler->name)
@@ -339,7 +340,12 @@ class CartMonitoringTest extends TestCase
             ->has('timeline', 2)
             ->has('escalations', 1));
 
-        $this->get('/cart/escalations')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page->component('cart/escalations/Board')->has('rows', 1));
+        // The former Overdue Documents board was merged into Document Monitoring: old links land on the same view
+        $this->get('/cart/escalations')->assertRedirect('/cart/monitoring?sort=urgent');
+        $this->get('/cart/escalations?view=escalated')->assertRedirect('/cart/monitoring?sort=urgent&view=escalated');
+        $this->get('/cart/escalations?view=resolved')->assertRedirect('/cart/monitoring?sort=urgent&view=completed');
+        $this->get('/cart/escalations?view=within')->assertRedirect('/cart/monitoring?sort=urgent&status=within_time');
+        $this->get('/cart/escalations?status=overdue')->assertRedirect('/cart/monitoring?sort=urgent&status=overdue');
         $this->get('/cart/alerts')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page->component('cart/alerts/Index')->where('unreadTotal', 1));
         $this->get('/cart/audit-trail')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page->component('cart/audit-trail/Index')->has('entries'));
         $this->get('/cart/search?doc=' . $document->document_id)->assertOk()->assertInertia(fn (AssertableInertia $page) => $page

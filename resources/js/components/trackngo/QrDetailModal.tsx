@@ -30,7 +30,7 @@ export type QrCodeItem = {
     numeric_slip_id: number;
     department: string;
     department_code: string;
-    status: 'Active' | 'Completed' | 'Archived' | string;
+    status: 'Active' | 'Completed' | 'Returned' | string;
     raw_document_status?: string;
     date_generated: string;
     date_iso: string;
@@ -85,8 +85,8 @@ export function QrDetailModal({
         if (s === 'completed') {
             return 'bg-indigo-50 text-indigo-700 border-indigo-200';
         }
-        if (s === 'archived') {
-            return 'bg-purple-50 text-purple-700 border-purple-200';
+        if (s === 'returned') {
+            return 'bg-amber-50 text-amber-700 border-amber-200';
         }
         return 'bg-emerald-50 text-emerald-700 border-emerald-200';
     };
@@ -293,7 +293,7 @@ export function QrDetailModal({
                                     Date Generated
                                 </span>
                                 <span className="font-medium text-slate-800">
-                                    {qrItem.date_generated}
+                                    {qrItem.formatted_date || qrItem.date_generated}
                                 </span>
                             </div>
                             <div>

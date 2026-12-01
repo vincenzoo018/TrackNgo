@@ -3,7 +3,6 @@ import {
     QrCode,
     Download,
     Shield,
-    ShieldCheck,
     RefreshCw,
     ExternalLink,
     Clock,
@@ -89,24 +88,25 @@ export default function QrCodesIndex({
     const [selectedQr, setSelectedQr] = useState<QrCodeItem | null>(null);
     const [selectedSlip, setSelectedSlip] = useState<RoutingSlipModalData | null>(null);
 
-    // KPI Metrics calculation
+    // Counts per status: one QR per routing slip, Active / Completed / Returned exactly as on the Routing Slips page
+    // (QrCodeService; before Dec 2026 "Active" was always 0 and "Archived" always empty)
     const metrics = useMemo(() => {
         let activeCount = 0;
         let completedCount = 0;
-        let archivedCount = 0;
+        let returnedCount = 0;
 
         qrCodes.forEach((qr) => {
             const s = (qr.status || '').toLowerCase();
             if (s === 'active') activeCount++;
             else if (s === 'completed') completedCount++;
-            else if (s === 'archived') archivedCount++;
+            else if (s === 'returned') returnedCount++;
         });
 
         return {
             total: qrCodes.length,
             active: activeCount,
             completed: completedCount,
-            archived: archivedCount,
+            returned: returnedCount,
         };
     }, [qrCodes]);
 
@@ -220,8 +220,8 @@ export default function QrCodesIndex({
         if (s === 'completed') {
             return 'bg-indigo-50 text-indigo-700 border-indigo-200';
         }
-        if (s === 'archived') {
-            return 'bg-purple-50 text-purple-700 border-purple-200';
+        if (s === 'returned') {
+            return 'bg-amber-50 text-amber-700 border-amber-200';
         }
         return 'bg-emerald-50 text-emerald-700 border-emerald-200';
     };
@@ -305,8 +305,8 @@ export default function QrCodesIndex({
                     cards={[
                         { filter: 'all', title: 'Total QR Codes', value: metrics.total, sublabel: 'All recorded QR codes', icon: QrCode },
                         { filter: 'active', title: 'Active QR Codes', value: metrics.active, sublabel: 'Currently in transit', icon: Clock },
-                        { filter: 'completed', title: 'Completed', value: metrics.completed, sublabel: 'Finalized & archived', icon: CheckCircle2 },
-                        { filter: 'archived', title: 'Archived', value: metrics.archived, sublabel: 'Repository records', icon: ShieldCheck },
+                        { filter: 'completed', title: 'Completed', value: metrics.completed, sublabel: 'Moves already done', icon: CheckCircle2 },
+                        { filter: 'returned', title: 'Returned', value: metrics.returned, sublabel: 'Sent back for corrections', icon: RotateCcw },
                     ]}
                     active={statusFilter}
                     onSelect={filterBy(setStatusFilter)}
@@ -318,7 +318,7 @@ export default function QrCodesIndex({
                         { id: 'all', label: 'All QR Codes', count: metrics.total },
                         { id: 'active', label: 'Active', count: metrics.active },
                         { id: 'completed', label: 'Completed', count: metrics.completed },
-                        { id: 'archived', label: 'Archived', count: metrics.archived },
+                        { id: 'returned', label: 'Returned', count: metrics.returned },
                     ]}
                     activeTab={statusFilter}
                     onChange={filterBy(setStatusFilter)}
@@ -344,12 +344,12 @@ export default function QrCodesIndex({
                         setDateRangeFilter('all');
                     }}
                 >
-                    {/* Status Filter: Active, Completed, Archived */}
+                    {/* Status Filter: Active, Completed, Returned */}
                     <FilterSelect value={statusFilter} onChange={filterBy(setStatusFilter)} withIcon>
                         <option value="all">All Statuses</option>
                         <option value="active">Active</option>
                         <option value="completed">Completed</option>
-                        <option value="archived">Archived</option>
+                        <option value="returned">Returned</option>
                     </FilterSelect>
 
                     {/* Document Type Filter */}
@@ -462,9 +462,11 @@ export default function QrCodesIndex({
                                                     <div className="font-normal text-[13px] text-slate-900 truncate" title={qr.department}>
                                                         {qr.department}
                                                     </div>
-                                                    <div className="text-[12px] text-slate-400 font-normal truncate mt-0.5">
-                                                        Office Code: {qr.department_code}
-                                                    </div>
+                                                    {qr.department_code && (
+                                                        <div className="text-[12px] text-slate-400 font-normal truncate mt-0.5">
+                                                            Office Code: {qr.department_code}
+                                                        </div>
+                                                    )}
                                                 </td>
 
                                                 {/* 5. Document Type */}
@@ -488,11 +490,8 @@ export default function QrCodesIndex({
 
                                                 {/* 7. Date Generated */}
                                                 <td className="px-4 py-3 text-[13px] font-normal text-slate-700">
-                                                    <div className="text-[13px] text-slate-800 font-normal">
+                                                    <div className="text-[13px] text-slate-800 font-normal whitespace-nowrap">
                                                         {qr.formatted_date}
-                                                    </div>
-                                                    <div className="text-[12px] text-slate-400 font-normal">
-                                                        {qr.date_generated.slice(-8)}
                                                     </div>
                                                 </td>
 

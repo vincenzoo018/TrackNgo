@@ -51,9 +51,9 @@ export default function CartDashboard({ summary, byStatus, byDepartment, recentE
 
                 {/* Exceptions */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
-                    <StatCard title="Near deadline" value={summary.near} sublabel="Approaching or due today" icon={<AlarmClock className="h-4 w-4 text-amber-600" />} href="/cart/escalations?view=near" />
-                    <StatCard title="Overdue" value={summary.overdue} sublabel="Past the processing period" icon={<AlertTriangle className="h-4 w-4 text-red-600" />} href="/cart/escalations?view=delayed" />
-                    <StatCard title="Notices open" value={summary.escalated} sublabel="Overdue notices not yet closed" icon={<ShieldAlert className="h-4 w-4 text-rose-700" />} href="/cart/escalations?view=escalated" />
+                    <StatCard title="Near deadline" value={summary.near} sublabel="Approaching or due today" icon={<AlarmClock className="h-4 w-4 text-amber-600" />} href="/cart/monitoring?view=near" />
+                    <StatCard title="Overdue" value={summary.overdue} sublabel="Past the processing period" icon={<AlertTriangle className="h-4 w-4 text-red-600" />} href="/cart/monitoring?view=delayed" />
+                    <StatCard title="Notices open" value={summary.escalated} sublabel="Overdue notices not yet closed" icon={<ShieldAlert className="h-4 w-4 text-rose-700" />} href="/cart/monitoring?view=escalated" />
                 </div>
 
                 <div className="tng-snap grid grid-cols-1 gap-5 lg:grid-cols-5">
@@ -84,7 +84,7 @@ export default function CartDashboard({ summary, byStatus, byDepartment, recentE
                                         return (
                                             <li key={item.status}>
                                                 <Link
-                                                    href={item.status === 'completed' ? '/cart/monitoring?view=completed' : `/cart/escalations?status=${item.status}`}
+                                                    href={item.status === 'completed' ? '/cart/monitoring?view=completed' : `/cart/monitoring?status=${item.status}`}
                                                     className="-mx-2 flex items-center gap-2.5 rounded-md px-2 py-2 text-[13px] transition-colors hover:bg-slate-50"
                                                 >
                                                     <Icon className={cn('h-4 w-4 shrink-0', config.text)} />
@@ -106,7 +106,7 @@ export default function CartDashboard({ summary, byStatus, byDepartment, recentE
                         description="Latest notices sent to the people holding late documents"
                         className="lg:col-span-3"
                         aside={
-                            <Link href="/cart/escalations?view=escalated" className="text-xs font-medium text-[#0066cc] hover:underline">
+                            <Link href="/cart/monitoring?view=escalated" className="text-xs font-medium text-[#0066cc] hover:underline">
                                 View all
                             </Link>
                         }
@@ -182,7 +182,7 @@ export default function CartDashboard({ summary, byStatus, byDepartment, recentE
                         description="Act before these become overdue"
                         className="lg:col-span-2"
                         aside={
-                            <Link href="/cart/escalations?view=near" className="text-xs font-medium text-[#0066cc] hover:underline">
+                            <Link href="/cart/monitoring?view=near" className="text-xs font-medium text-[#0066cc] hover:underline">
                                 View all
                             </Link>
                         }

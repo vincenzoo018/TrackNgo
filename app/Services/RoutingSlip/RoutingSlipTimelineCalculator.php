@@ -66,7 +66,7 @@ class RoutingSlipTimelineCalculator implements RoutingSlipTimelineCalculatorInte
                     : ($slip->created_at ? Carbon::parse($slip->created_at) : (clone $now));
 
                 // A move ends at the document's next move or when the document was finished
-                // (RoutingSlipService::markHopEnds); only the latest move of an open document runs to now
+                // (RoutingSlipHopEnds::mark); only the latest move of an open document runs to now
                 $endedAt = $slip->getAttribute('hop_ended_at');
                 if ($endedAt) {
                     $endDate = Carbon::parse($endedAt);

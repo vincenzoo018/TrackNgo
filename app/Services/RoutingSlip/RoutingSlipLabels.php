@@ -55,7 +55,7 @@ final class RoutingSlipLabels
 
     /**
      * Completed / Returned / Active. Pending, active and received slips are still active until the document makes its
-     * next move or is finished ($ended, RoutingSlipService::markHopEnds); slips are not closed one by one.
+     * next move or is finished ($ended, RoutingSlipHopEnds::mark); slips are not closed one by one.
      */
     public static function status(?string $status, bool $ended = false): string
     {
