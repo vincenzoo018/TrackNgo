@@ -6,8 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Services\Cart\CartMonitoringService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
-use Inertia\Response;
 
 class EscalationController extends Controller
 {
@@ -15,15 +13,28 @@ class EscalationController extends Controller
         protected CartMonitoringService $monitoring
     ) {}
 
-    /** ARTA compliance board: every document by processing-time status, with its escalation state. */
-    public function index(Request $request): Response
+    /**
+     * The old "Overdue Documents" board showed the same rows as Document Monitoring and was merged into it (Dec 2026).
+     * Old links and alerts land on the same view there, most urgent first as the board was.
+     */
+    public function index(Request $request): RedirectResponse
     {
-        return Inertia::render('cart/escalations/Board', [
-            'rows'    => $this->monitoring->rows(),
-            'options' => $this->monitoring->filterOptions(),
-            'rules'   => $this->monitoring->rules(),
-            'initial' => $request->only(['view', 'status']),
-        ]);
+        $view = (string) $request->query('view', '');
+        $status = (string) $request->query('status', '');
+        $query = ['sort' => 'urgent'];
+
+        if ($view === 'resolved' || $status === 'completed') {
+            $query['view'] = 'completed';
+        } elseif ($view === 'within') {
+            $query['status'] = 'within_time';
+        } elseif (in_array($view, ['active', 'escalated', 'delayed', 'near'], true)) {
+            $query['view'] = $view;
+        }
+        if ($status !== '' && $status !== 'completed' && !isset($query['status'])) {
+            $query['status'] = $status;
+        }
+
+        return redirect('/cart/monitoring?' . http_build_query($query));
     }
 
     /** Close the document's open overdue notice with CART's notes; the workflow itself is untouched. */

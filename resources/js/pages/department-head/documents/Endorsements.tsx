@@ -40,7 +40,7 @@ export default function DepartmentHeadEndorsements() {
                     { id: 'received', label: 'Received', match: isReceivedByMe },
                     { id: 'sent', label: 'Sent', match: isSentByMe },
                     { id: 'ongoing', label: 'Ongoing', match: (d) => !isFinished(d) },
-                    { id: 'completed', label: 'Completed', match: isFinished },
+                    // Finished documents: the Archived page in the sidebar (a "Completed" tab here repeated it)
                 ]}
                 onCreate={() => setIsCreateModalOpen(true)}
                 exportFileName="endorsements.csv"

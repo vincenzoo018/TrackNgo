@@ -209,7 +209,8 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::post('/oic', [\App\Http\Controllers\Admin\OicDesignationController::class, 'store']);
         Route::post('/oic/{id}/end', [\App\Http\Controllers\Admin\OicDesignationController::class, 'end'])->whereNumber('id');
 
-        Route::get('/compliance-reports', [\App\Http\Controllers\ReportController::class, 'index']);
+        // Same page as /admin/reports; the duplicate menu item was removed (Dec 2026) and old links land on Reports
+        Route::redirect('/compliance-reports', '/admin/reports');
         Route::get('/notifications/sms', [\App\Http\Controllers\Admin\SmsDashboardController::class, 'index']);
         Route::get('/notifications/email', [\App\Http\Controllers\Admin\EmailDashboardController::class, 'index']);
         Route::post('/notifications/email/{id}/retry', [\App\Http\Controllers\Admin\EmailDashboardController::class, 'retry'])->whereNumber('id');

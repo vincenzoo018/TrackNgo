@@ -24,7 +24,7 @@ export const adminNav: NavItem[] = [
     { title: 'Archived', href: '/admin/archived', icon: Archive },
     { title: 'SMS Dashboard', href: '/admin/notifications/sms', icon: MessageSquare },
     { title: 'Email Dashboard', href: '/admin/notifications/email', icon: Mail },
-    { title: 'Compliance Reports', href: '/admin/compliance-reports', icon: BarChart3 },
+    // One Reports page ("Compliance Reports" opened the very same page and was removed from the menu)
     { title: 'Reports', href: '/admin/reports', icon: BarChart3 },
     { title: 'User Accounts', href: '/admin/users', icon: Users },
     { title: 'Document Templates', href: '/admin/templates', icon: FileCode2 },

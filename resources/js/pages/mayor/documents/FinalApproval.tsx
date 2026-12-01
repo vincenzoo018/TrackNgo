@@ -81,7 +81,7 @@ export default function MayorFinalApproval() {
                 allFilter={(doc) => statusOf(doc) !== 'archived'}
                 tabs={[
                     { id: 'sent', label: 'Sent', match: isSentByMe },
-                    { id: 'approved', label: 'Approved', match: (d) => ['approved', 'completed'].includes(statusOf(d)) },
+                    // Approved / completed documents: the Archived page in the sidebar (an "Approved" tab here repeated it)
                 ]}
                 rowNote={(doc) => {
                     if (isWaitingToBeRouted(doc)) {

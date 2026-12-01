@@ -259,8 +259,8 @@ export default function TrackngoLayout({ children, breadcrumbs, role }: Trackngo
         const lowerTitle = title.toLowerCase();
         const counts = notificationData.counts || { total: 0, received: 0, warning: 0, overdue: 0, escalated: 0 };
 
-        // CART: documents with an open overdue notice (sent with CART's notification counts)
-        if (lowerTitle.includes('overdue') && typeof counts.active_escalations === 'number') {
+        // CART: documents with an open overdue notice (sent with CART's notification counts), on Document Monitoring
+        if ((lowerTitle.includes('overdue') || lowerTitle === 'document monitoring') && typeof counts.active_escalations === 'number') {
             return counts.active_escalations > 0
                 ? { text: `${counts.active_escalations}`, color: 'bg-rose-600 text-white', label: `Open overdue notices: ${counts.active_escalations}` }
                 : null;

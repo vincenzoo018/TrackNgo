@@ -254,7 +254,7 @@ class ArtaMonitor
         $old = (int) $type->getOriginal('arta_processing_days');
         $new = (int) $type->arta_processing_days;
 
-        CartAlerts::raise(null, CartAlerts::DEADLINE_CHANGED, "Processing period changed: {$type->type_name} {$old} → {$new} days", '/cart/escalations');
+        CartAlerts::raise(null, CartAlerts::DEADLINE_CHANGED, "Processing period changed: {$type->type_name} {$old} → {$new} days", '/cart/monitoring');
         AuditTrail::create([
             'category'    => 'system',
             'user_id'     => $actor?->id,
