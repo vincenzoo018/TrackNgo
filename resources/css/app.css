@@ -1,6 +1,5 @@
-/* ── Google Fonts: Roboto & Open Sans ───────────────────────────── */
-@import url('https://fonts.googleapis.com/css2?family=Open+Sans:wght@300;400;500;600;700;800&family=Roboto:wght@300;400;500;700;900&display=swap');
-
+/* Fonts: the system's own (Segoe UI on Windows, Roboto on Android, San Francisco on Apple), no web-font download.
+   Google Fonts used to be loaded here; they blocked the first paint and Segoe UI won on Windows anyway. */
 @import 'tailwindcss';
 
 @import 'tw-animate-css';

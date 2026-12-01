@@ -451,8 +451,8 @@ class ArtaComplianceTest extends TestCase
             AuditTrail::where('document_id', $doc->document_id)->where('action', 'Printed')->sole()->description);
         $this->assertFalse(AuditTrail::where('document_id', $doc->document_id)->where('action', 'Exported')->exists());
 
-        // A finished document is an official record: not even the Admin deletes it
-        $this->actingAs($this->admin)->delete("/admin/documents/{$doc->document_id}")->assertSessionHas('error');
+        // A finished document is an official record: not even the Admin deletes it (there is no delete at all)
+        $this->actingAs($this->admin)->delete("/admin/documents/{$doc->document_id}")->assertMethodNotAllowed();
         $this->assertNotNull(Document::find($doc->document_id));
     }
 

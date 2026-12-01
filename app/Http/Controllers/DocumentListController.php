@@ -24,7 +24,11 @@ class DocumentListController extends Controller
 
     public function admin(): Response
     {
-        return $this->renderList('admin/documents/Documents', $this->lists->admin()->get());
+        // Finished documents are on the Archived page (its own sidebar item), so All Documents lists the open ones
+        // (the same finished statuses as DocumentListController::archived and isFinalizedOrArchived in the browser)
+        $open = $this->lists->admin()->whereNotIn(DB::raw('LOWER(status)'), ['approved', 'completed', 'archived', Document::STATUS_VETOED]);
+
+        return $this->renderList('admin/documents/Documents', $open->get());
     }
 
     public function receiving(Request $request): Response

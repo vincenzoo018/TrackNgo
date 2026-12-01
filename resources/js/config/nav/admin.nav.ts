@@ -1,6 +1,5 @@
 import {
     LayoutDashboard,
-    ShieldAlert,
     FileText,
     Route,
     QrCode,
@@ -17,7 +16,7 @@ import type { NavItem } from '@/types';
 
 export const adminNav: NavItem[] = [
     { title: 'Dashboard', href: '/admin', icon: LayoutDashboard },
-    { title: 'Overdue Documents', href: '/admin/escalations', icon: ShieldAlert },
+    // Overdue documents: the Overdue tab of All Documents (the separate Overdue Documents page was redundant)
     { title: 'All Documents', href: '/admin/documents', icon: FileText },
     { title: 'Routing Slips', href: '/admin/routing-slips', icon: Route },
     { title: 'QR Codes', href: '/admin/qr', icon: QrCode },
