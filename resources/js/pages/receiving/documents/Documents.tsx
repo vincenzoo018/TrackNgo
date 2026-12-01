@@ -80,6 +80,9 @@ export default function ReceivingDocumentsIndex() {
                 )}
                 onCreate={() => setIsCreateModalOpen(true)}
                 exportFileName="documents.csv"
+                // Overdue documents: the ARTA Timeline page (every external document in process, near or past its
+                // deadline); an Overdue tab here repeated it and also showed internal documents' deadlines
+                showOverdueTab={false}
             />
 
             <CreateDocumentModal

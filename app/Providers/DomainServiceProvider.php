@@ -23,9 +23,6 @@ class DomainServiceProvider extends ServiceProvider
         // Documents & Workflow Lifecycle
         \App\Contracts\DocumentServiceInterface::class               => \App\Services\Document\DocumentService::class,
 
-        // CART Compliance & Escalations
-        \App\Contracts\EscalationServiceInterface::class             => \App\Services\Escalation\EscalationService::class,
-
         // Dashboard Analytics
         \App\Contracts\DashboardServiceInterface::class              => \App\Services\Dashboard\DashboardService::class,
 

@@ -24,9 +24,10 @@ class QrCodeService implements QrCodeServiceInterface
     {
         $isFullAccess = $user->hasFullAccess();
 
-        // One QR per routing slip, with the same Active / Completed / Returned as the Routing Slips page: a slip is
-        // Active only while it is its document's latest move (the raw slip status stays "pending" after it moved on)
-        $slips = $this->repository->getSlipsForUser($user);
+        // One QR per routing slip, only for documents the user personally takes part in (the Admin sees all), with the
+        // same Active / Completed / Returned as the Routing Slips page: a slip is Active only while it is its
+        // document's latest move (the raw slip status stays "pending" after it moved on)
+        $slips = $this->repository->getSlipsOfInvolvedDocuments($user);
         $this->hopEnds->mark($slips);
 
         // Which stop of its document each slip is (counted over all of the document's slips, not only those listed)

@@ -319,7 +319,10 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::delete('/employees/{employee}', [\App\Http\Controllers\HR\EmployeeController::class, 'destroy'])->name('hr.employees.destroy');
         
         // User Accounts Management (HR Override employee info & department assignments)
-        Route::get('/users', [\App\Http\Controllers\Admin\UserController::class, 'index'])->name('hr.users.index');
+        // HR manages accounts on Employee Records (add, edit incl. office / PIN reset, deactivate); the separate
+        // "User Accounts" page listed the same accounts and was removed from HR's menu (Dec 2026). The update and
+        // override endpoints below stay (still guarded by AccountGuard).
+        Route::redirect('/users', '/hr/employees')->name('hr.users.index');
         Route::put('/users/{id}', [\App\Http\Controllers\Admin\UserController::class, 'update'])->name('hr.users.update');
         Route::post('/users/{id}/override-role', [\App\Http\Controllers\Admin\UserController::class, 'overrideRole'])->name('hr.users.overrideRole');
         

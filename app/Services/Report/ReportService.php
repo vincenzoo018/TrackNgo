@@ -3,12 +3,10 @@
 namespace App\Services\Report;
 
 use App\Contracts\ReportServiceInterface;
-use App\Models\AuditTrail;
 use App\Models\Department;
 use App\Models\User;
 use App\Services\Document\DocumentMetrics;
 use Carbon\Carbon;
-use Illuminate\Database\Eloquent\Builder;
 
 class ReportService implements ReportServiceInterface
 {
@@ -157,41 +155,7 @@ class ReportService implements ReportServiceInterface
             $monthlyTrendData[] = ['period' => $period, 'volume' => $vol];
         }
 
-        // ── 6. User-specific Activity Logs ───────────────────────────────────
-        $auditQuery = AuditTrail::with(['user.role', 'user.department', 'document.department']);
-
-        if (!$isFullAccess) {
-            $auditQuery->where(function (Builder $q) use ($user) {
-                $q->where('user_id', $user->id);
-                if ($user->department_id && $user->department) {
-                    $q->orWhere('department', $user->department->department_name);
-                }
-                $q->orWhereHas('document', function (Builder $dq) use ($user) {
-                    $dq->where('submitted_by', $user->id)
-                      ->orWhere('current_holder_id', $user->id);
-                    if ($user->department_id) {
-                        $dq->orWhere('department_id', $user->department_id)
-                          ->orWhere('current_holder_department_id', $user->department_id);
-                    }
-                });
-            });
-        }
-
-        $showsIp = \App\Models\AuditTrail::showsIpTo($user);
-        $activityLogs = $auditQuery->orderBy('timestamp', 'desc')->take(100)->get()->map(function ($log) use ($showsIp, $user) {
-            return [
-                'id'          => $log->audit_id,
-                'timestamp'   => Carbon::parse($log->timestamp)->format('Y-m-d H:i:s'),
-                'action'      => $log->action,
-                'userName'    => $log->user ? trim(($log->user->first_name ?? '') . ' ' . ($log->user->last_name ?? '')) : ($log->user_name ?? 'System'),
-                'userRole'    => $log->userRole ?? ($log->user->role->role_name ?? 'User'),
-                'department'  => $log->department ?? ($log->user->department->department_name ?? 'LGU Mati'),
-                'documentRef' => $log->document_ref ?? ($log->document->reference_number ?? '—'),
-                // Network addresses are for the Admin only; descriptions follow the trail's confidentiality rules
-                'ipAddress'   => $showsIp ? ($log->ip_address ?? '127.0.0.1') : null,
-                'description' => $log->visibleDescription($user),
-            ];
-        })->values()->all();
+        // ── 6. (The activity log was removed from Reports in Dec 2026: the Audit Trail page shows the same entries) ──
 
         // ── 7. Data Analytics Dynamic Insights ───────────────────────────────
         $insights = [];
@@ -241,7 +205,6 @@ class ReportService implements ReportServiceInterface
             'weeklyVolume'        => $weeklyVolumeData,
             'monthlyTrend'        => $monthlyTrendData,
             'statusDistribution'  => $statusDistribution,
-            'activityLogs'        => $activityLogs,
             'insights'            => $insights,
             ...$this->metrics->viewerContext($user, $range, $departmentFilter, $allDepartments),
         ];

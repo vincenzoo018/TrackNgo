@@ -140,12 +140,17 @@ class DashboardService implements DashboardServiceInterface
             'inProgress'    => "/{$currentRole}/documents",
             'returned'      => "/{$currentRole}/documents",
             'slaViolations' => "/{$currentRole}/audit-trail",
-            // The Overdue card opens the list's Overdue tab, which counts the same documents
-            'overdue'       => "/{$currentRole}/documents?tab=overdue",
+            // The Overdue card opens the list's Overdue tab, which counts the same documents. The Receiving Clerk's
+            // overdue documents are on the ARTA Timeline page instead (every external document in process; internal
+            // ones are record-only for the clerk, without deadlines)
+            'overdue'       => $currentRole === 'receiving' ? '/receiving/arta-timeline' : "/{$currentRole}/documents?tab=overdue",
         ];
 
-        // Open documents past their ARTA deadline right now, from the user's own document list (not the period filter)
-        $overdueQuery = $this->lists->forUser($user);
+        // Open documents past their ARTA deadline right now, from the user's own document list (not the period filter);
+        // for the clerk, the external documents the ARTA Timeline lists
+        $overdueQuery = $currentRole === 'receiving'
+            ? Document::query()->where('is_internal', false)
+            : $this->lists->forUser($user);
 
         return [
             'kpiMetrics' => [

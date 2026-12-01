@@ -163,6 +163,44 @@ class Document extends Model
         });
     }
 
+    /**
+     * Documents the user personally takes part in: filed it, holds it (or their office holds it without a named
+     * person), sent / received / acted for one of its routing slips (or one was sent to their office without a named
+     * person), is on its route, signs it, is its addressee, or is the official an Officer-in-Charge holds it for.
+     * Unlike scopeInvolving, merely belonging to the office that owns the document is not enough. Used for the QR
+     * Codes page.
+     */
+    public function scopePersonallyInvolving(Builder $query, User $user): Builder
+    {
+        $id = $user->id;
+
+        return $query->where(function (Builder $q) use ($user, $id) {
+            $q->where('submitted_by', $id)
+              ->orWhere('current_holder_id', $id)
+              ->orWhere('destination_user_id', $id)
+              ->orWhere('held_for_user_id', $id)
+              ->orWhereHas('routingSlips', fn (Builder $slips) => $slips->where(function (Builder $s) use ($user, $id) {
+                  $s->where('from_user_id', $id)
+                    ->orWhere('to_user_id', $id)
+                    ->orWhere('acting_for_user_id', $id)
+                    ->orWhere('received_by', $id);
+                  // Sent to the user's office as a whole (no named person): that office handled it
+                  if ($user->department_id) {
+                      $s->orWhere(fn (Builder $pool) => $pool->whereNull('to_user_id')->where('target_department_id', $user->department_id));
+                  }
+              }))
+              ->orWhereHas('routeStops', fn (Builder $stops) => $stops->where('user_id', $id))
+              ->orWhereHas('signatories', fn (Builder $signers) => $signers->where('user_id', $id));
+
+            // An office holding it without a named person: whoever is in that office has to act on it
+            if ($user->department_id) {
+                $q->orWhere(fn (Builder $office) => $office
+                    ->whereNull('current_holder_id')
+                    ->where('current_holder_department_id', $user->department_id));
+            }
+        });
+    }
+
     public function submitter()
     {
         return $this->belongsTo(User::class, 'submitted_by', 'id');

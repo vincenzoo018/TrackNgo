@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Department;
 use App\Models\Document;
+use App\Models\DocumentRouteStop;
 use App\Models\DocumentType;
 use App\Models\Role;
 use App\Models\RoutingSlip;
@@ -68,5 +69,70 @@ class QrCodesPageTest extends TestCase
             $this->assertNotEmpty($items[$current->slip_id]['date_iso']);
             $this->assertNotEmpty($page->toArray()['props']['documentTypes']);
         });
+    }
+
+    public function test_only_people_involved_in_a_document_see_its_qr_codes_and_the_admin_sees_all(): void
+    {
+        $this->withoutVite();
+        $engineering = Department::create(['department_name' => "City Engineer's Office", 'code' => 'CEO', 'is_active' => true]);
+        $records = Department::create(['department_name' => 'Records Office', 'code' => 'REC', 'is_active' => true]);
+        $mayorsOffice = Department::create(['department_name' => 'Office of the City Mayor', 'code' => 'OCM', 'is_active' => true]);
+        $hrOffice = Department::create(['department_name' => 'Human Resource Office', 'code' => 'CHRMO', 'is_active' => true]);
+        $seq = 0;
+        $make = function (string $role, Department $department) use (&$seq) {
+            $seq++;
+
+            return User::forceCreate([
+                'first_name' => "User{$seq}", 'last_name' => 'Tester', 'email' => "user{$seq}@example.test", 'password' => Hash::make('password'),
+                'role_id' => Role::firstOrCreate(['role_name' => $role], ['position' => $role])->role_id,
+                'department_id' => $department->department_id, 'is_active' => true,
+            ]);
+        };
+        $admin = $make('Admin', $records);
+        $clerk = $make('Receiving Clerk', $records);
+        $head = $make('Department Head', $engineering);
+        $colleague = $make('Department Head', $engineering);   // same office, never part of the document
+        $mayor = $make('Mayor', $mayorsOffice);                // on the route, not reached yet
+        $hr = $make('HR', $hrOffice);                          // has nothing to do with it
+        $type = DocumentType::create(['type_name' => 'Permit', 'arta_processing_days' => 7, 'is_active' => true]);
+
+        $doc = Document::forceCreate([
+            'reference_number' => 'CEO-2026-0001', 'tracking_number' => 'RS-2026-0001', 'title' => 'Building permit',
+            'submitted_by' => $clerk->id, 'department_id' => $engineering->department_id, 'type_id' => $type->type_id,
+            'classification' => 'normal', 'status' => 'Accepted', 'current_step_index' => 2, 'total_steps' => 4, 'route_based' => true,
+            'current_holder_id' => $head->id, 'current_holder_department_id' => $engineering->department_id, 'date_filed' => now(),
+        ]);
+        RoutingSlip::forceCreate([
+            'document_id' => $doc->document_id, 'tracking_number' => 'RS-2026-0001', 'from_user_id' => $clerk->id,
+            'from_department_id' => $records->department_id, 'to_user_id' => $head->id, 'target_department_id' => $engineering->department_id,
+            'sender_name' => $clerk->name, 'action' => 'forward', 'status' => 'pending', 'date_received' => now(),
+        ]);
+        DocumentRouteStop::create(['document_id' => $doc->document_id, 'user_id' => $head->id, 'position' => 1, 'signs' => false]);
+        DocumentRouteStop::create(['document_id' => $doc->document_id, 'user_id' => $mayor->id, 'position' => 2, 'signs' => false]);
+
+        // An older document sent to the Mayor's office as a whole (no named person)
+        $pooled = Document::forceCreate([
+            'reference_number' => 'OCM-2026-0001', 'tracking_number' => 'RS-2026-0002', 'title' => 'Request',
+            'submitted_by' => $clerk->id, 'department_id' => $mayorsOffice->department_id, 'type_id' => $type->type_id,
+            'classification' => 'normal', 'status' => 'Accepted', 'current_step_index' => 2, 'total_steps' => 7,
+            'current_holder_id' => null, 'current_holder_department_id' => $records->department_id, 'date_filed' => now(),
+        ]);
+        RoutingSlip::forceCreate([
+            'document_id' => $pooled->document_id, 'tracking_number' => 'RS-2026-0002', 'from_user_id' => $clerk->id,
+            'from_department_id' => $records->department_id, 'to_user_id' => null, 'target_department_id' => $mayorsOffice->department_id,
+            'sender_name' => $clerk->name, 'action' => 'forward', 'status' => 'pending', 'date_received' => now(),
+        ]);
+
+        $sees = function (User $user, string $prefix): array {
+            return collect($this->actingAs($user)->get("/{$prefix}/qr")->assertOk()->viewData('page')['props']['qrCodes'])
+                ->pluck('document_ref')->unique()->sort()->values()->all();
+        };
+
+        $this->assertSame(['CEO-2026-0001', 'OCM-2026-0001'], $sees($admin, 'admin'));                 // the Admin sees all
+        $this->assertSame(['CEO-2026-0001', 'OCM-2026-0001'], $sees($clerk, 'receiving'));             // filed both
+        $this->assertSame(['CEO-2026-0001'], $sees($head, 'department-head'));                          // holds it
+        $this->assertSame(['CEO-2026-0001', 'OCM-2026-0001'], $sees($mayor, 'mayor'));                  // on the route; office got the other
+        $this->assertSame([], $sees($colleague, 'department-head'));                                    // same office, not involved
+        $this->assertSame([], $sees($hr, 'hr'));                                                        // not involved at all
     }
 }
