@@ -90,11 +90,18 @@ type TurnstileWidgetProps = {
     ref?: Ref<TurnstileHandle>;
 };
 
+/** What counts as the person starting to use the page (focus is left out: the first field focuses itself) */
+const INTERACTION_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel'] as const;
+
 /**
  * Cloudflare Turnstile captcha with an "I'm not a robot" box: Cloudflare's check starts only when the person ticks
  * it, then Cloudflare's own widget takes its place (Verifying… → Success!, or its checkbox for a suspicious visitor).
  * Inside a form it also adds a hidden `turnstile_token` input, so a plain <Form> posts the token by itself; with
  * useForm, keep it in the form data through onTokenChange.
+ *
+ * Cloudflare's script (about 250 KB with its challenge) is loaded only once the person starts using the page
+ * (moves the mouse, taps, types) or ticks the box, not while the page first loads: the sign-in pages open faster.
+ * The server still refuses every sign-in without a valid token, so nothing about the protection changes.
  */
 export default function TurnstileWidget({
     siteKey,
@@ -107,9 +114,24 @@ export default function TurnstileWidget({
     const containerRef = useRef<HTMLDivElement>(null);
     const widgetIdRef = useRef<string | null>(null);
     const onTokenChangeRef = useRef(onTokenChange);
+    /** Ticked before Cloudflare's widget was ready: run the check as soon as it is */
+    const tickWhenReadyRef = useRef(false);
+    // Cloudflare's script is fetched only after the first interaction (or a tick)
+    const [armed, setArmed] = useState(() => Boolean(typeof window !== 'undefined' && window.turnstile));
     const [ready, setReady] = useState(false);
     const [ticked, setTicked] = useState(false);
     const [loadFailed, setLoadFailed] = useState(false);
+
+    useEffect(() => {
+        if (armed) {
+            return;
+        }
+
+        const arm = () => setArmed(true);
+        INTERACTION_EVENTS.forEach((name) => window.addEventListener(name, arm, { once: true, passive: true }));
+
+        return () => INTERACTION_EVENTS.forEach((name) => window.removeEventListener(name, arm));
+    }, [armed]);
 
     useEffect(() => {
         onTokenChangeRef.current = onTokenChange;
@@ -128,6 +150,10 @@ export default function TurnstileWidget({
     useImperativeHandle(ref, () => ({ reset: untick }), [untick]);
 
     useEffect(() => {
+        if (!armed) {
+            return;
+        }
+
         let cancelled = false;
         let widgetId: string | null = null;
         const emit = (token: string) => onTokenChangeRef.current?.(token);
@@ -157,8 +183,16 @@ export default function TurnstileWidget({
                         'error-callback': () => emit(''),
                     }) ?? null;
                 widgetIdRef.current = widgetId;
-                setTicked(false);
                 setReady(widgetId !== null);
+
+                // The box was ticked while Cloudflare was still loading: start its check now
+                if (widgetId !== null && tickWhenReadyRef.current) {
+                    tickWhenReadyRef.current = false;
+                    setTicked(true);
+                    turnstile.execute(containerRef.current);
+                } else {
+                    setTicked(false);
+                }
             })
             .catch(() => {
                 if (!cancelled) {
@@ -175,7 +209,7 @@ export default function TurnstileWidget({
 
             widgetIdRef.current = null;
         };
-    }, [siteKey, action, theme, untick]);
+    }, [armed, siteKey, action, theme, untick]);
 
     const tick = () => {
         if (
@@ -183,6 +217,10 @@ export default function TurnstileWidget({
             !containerRef.current ||
             !window.turnstile
         ) {
+            // Not loaded yet (e.g. the box was the first thing touched): load it and tick once it is ready
+            tickWhenReadyRef.current = true;
+            setArmed(true);
+
             return;
         }
 
@@ -202,12 +240,12 @@ export default function TurnstileWidget({
                         role="checkbox"
                         aria-checked="false"
                         aria-label="I'm not a robot"
-                        disabled={!ready}
+                        aria-busy={armed && !ready}
                         onClick={tick}
-                        className={`group absolute inset-0 flex w-full cursor-pointer items-center justify-between gap-3 rounded-[4px] border px-3.5 text-left outline-none focus-visible:ring-4 focus-visible:ring-[var(--tng-blue-600)]/20 disabled:cursor-wait ${dark ? 'border-[#3b3b3b] bg-[#232323] text-[#f2f2f2]' : 'border-[#e0e0e0] bg-[#fafafa] text-[#232323]'}`}
+                        className={`group absolute inset-0 flex w-full items-center justify-between gap-3 rounded-[4px] border px-3.5 text-left outline-none focus-visible:ring-4 focus-visible:ring-[var(--tng-blue-600)]/20 ${armed && !ready ? 'cursor-wait' : 'cursor-pointer'} ${dark ? 'border-[#3b3b3b] bg-[#232323] text-[#f2f2f2]' : 'border-[#e0e0e0] bg-[#fafafa] text-[#232323]'}`}
                     >
                         <span className="flex items-center gap-3">
-                            {ready ? (
+                            {ready || !armed ? (
                                 <span
                                     aria-hidden="true"
                                     className={`h-[26px] w-[26px] shrink-0 rounded-[3px] border-2 transition-colors ${dark ? 'border-[#8a8a8a] bg-[#2c2c2c] group-hover:border-[#c2c2c2]' : 'border-[#8a8a8a] bg-white group-hover:border-[#4a4a4a]'}`}

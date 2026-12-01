@@ -14,7 +14,7 @@ export default function AdminDocumentsIndex() {
     const authUser = props.auth?.user;
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
-    // Active documents are grouped by standardized status; finished ones live under "Archived"
+    // Active documents are grouped by standardized status; finished ones are on the Archived page (sidebar)
     const activeWithStatus = (status: string) => (doc: any) =>
         !isFinalizedOrArchived(doc.status) && getStandardizedStatus(doc.status) === status;
 
@@ -34,9 +34,7 @@ export default function AdminDocumentsIndex() {
                     { id: 'received', label: 'Received', match: activeWithStatus('Received') },
                     { id: 'ongoing', label: 'Ongoing', match: activeWithStatus('Ongoing') },
                     { id: 'sent', label: 'Sent', match: activeWithStatus('Sent') },
-                    { id: 'archived', label: 'Archived', match: (d) => isFinalizedOrArchived(d.status) },
                 ]}
-                deleteUrl={(doc) => `/admin/documents/${doc.document_id}`}
                 onCreate={() => setIsCreateModalOpen(true)}
                 exportFileName="documents.csv"
             />

@@ -15,6 +15,9 @@ export type AuthPanel = {
 
 const BLUE = 'bg-[linear-gradient(155deg,#0a1a40_0%,#12317a_55%,#1e40af_100%)]';
 
+/** The City of Mati seal, sized for its largest use here (96 px on sharp screens); the full PNG is 190 KB */
+const SEAL = '/image/mati-seal-192.webp';
+
 export default function AuthShell({ panel, children }: { panel: AuthPanel; children: ReactNode }) {
     const year = new Date().getFullYear();
 
@@ -27,10 +30,11 @@ export default function AuthShell({ panel, children }: { panel: AuthPanel; child
                     className="absolute inset-0 -z-10 bg-[radial-gradient(rgba(255,255,255,0.5)_1px,transparent_1px)] [background-size:22px_22px] opacity-[0.12] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_75%)]"
                     aria-hidden="true"
                 />
-                <img src="/image/mati-seal.png" alt="" aria-hidden="true" className="absolute -bottom-[25%] -left-[25%] -z-10 w-[75%] opacity-[0.05] grayscale" />
+                {/* Small WebP (14 KB) instead of the 190 KB PNG: at 5% opacity the faint watermark looks the same */}
+                <img src={SEAL} width={192} height={214} alt="" aria-hidden="true" decoding="async" fetchPriority="low" className="absolute -bottom-[25%] -left-[25%] -z-10 h-auto w-[75%] opacity-[0.05] grayscale" />
 
                 <span className="grid place-items-center rounded-full bg-white/10 p-2 ring-1 ring-white/20 backdrop-blur-sm">
-                    <img src="/image/mati-seal.png" alt="Seal of the City of Mati" className="h-14 w-14 drop-shadow-[0_8px_18px_rgba(0,0,0,0.35)] sm:h-16 sm:w-16 lg:h-24 lg:w-24" />
+                    <img src={SEAL} width={192} height={214} alt="Seal of the City of Mati" fetchPriority="high" className="h-14 w-14 drop-shadow-[0_8px_18px_rgba(0,0,0,0.35)] sm:h-16 sm:w-16 lg:h-24 lg:w-24" />
                 </span>
                 <p className="mt-3 text-[12px] font-semibold uppercase tracking-[0.3em] text-blue-100/80">TrackNGo</p>
 

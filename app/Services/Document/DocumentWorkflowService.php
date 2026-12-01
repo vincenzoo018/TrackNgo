@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\Email\DocumentEmailNotifier;
 use App\Services\Oic\OicService;
 use App\Services\Sms\DocumentSmsNotifier;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -614,8 +615,24 @@ class DocumentWorkflowService
         return true;
     }
 
+    /**
+     * Files a finished document into the archive. Only an Administrator may, and only once the document is done
+     * (completed, released or vetoed): archiving takes it out of every office's lists, so an in-progress document
+     * must never be archived. Before Dec 2026 any signed-in user could archive any document by its id.
+     */
     public function archive(Document $document, User $actor, ?string $ip = null): Document
     {
+        if (!$actor->hasRole('Admin')) {
+            throw new AuthorizationException('Only an Administrator can archive documents.');
+        }
+        if (!$document->isClosed() || strtolower((string) $document->status) === 'archived') {
+            throw ValidationException::withMessages([
+                'status' => strtolower((string) $document->status) === 'archived'
+                    ? 'This document is already archived.'
+                    : 'Only a finished document (completed, released or vetoed) can be archived.',
+            ]);
+        }
+
         $document->update([
             'status'       => 'archived',
             'completed_at' => $document->completed_at ?? now(),

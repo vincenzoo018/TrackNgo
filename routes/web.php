@@ -168,26 +168,8 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::delete('/users/{id}', [\App\Http\Controllers\Admin\UserController::class, 'destroy'])->name('admin.users.destroy');
         Route::post('/users/{id}/override-role', [\App\Http\Controllers\Admin\UserController::class, 'overrideRole'])->name('admin.users.overrideRole');
 
-        // Document Management CRUD & Admin Overrides
-        Route::delete('/documents/{id}', function ($id) {
-            $doc = \App\Models\Document::findOrFail($id);
-            $ref = $doc->reference_number;
-            // Finished documents (the Archived page) are official records: never deleted
-            if (in_array(strtolower((string) $doc->status), ['approved', 'completed', 'released', 'archived', \App\Models\Document::STATUS_VETOED], true)) {
-                return redirect()->back()->with('error', "Document {$ref} is finished and kept in the archive, so it cannot be deleted.");
-            }
-            \App\Models\AuditTrail::create([
-                'user_id' => auth()->id(),
-                'user_role' => auth()->user()->role->role_name ?? 'Admin',
-                'department' => auth()->user()->department->department_name ?? null,
-                'action' => 'Delete Document',
-                'description' => "Admin permanently deleted document {$ref}",
-                'ip_address' => request()->ip(),
-                'timestamp' => now(),
-            ]);
-            $doc->delete();
-            return redirect()->back()->with('success', "Document {$ref} permanently deleted.");
-        });
+        // Admin Overrides. There is no delete: documents are official records and nobody deletes them, not even the
+        // Admin (the Delete button and DELETE /admin/documents/{id} were removed in Dec 2026)
         Route::post('/documents/{id}/override', function (\Illuminate\Http\Request $request, $id) {
             $doc = \App\Models\Document::findOrFail($id);
             $validated = $request->validate([
@@ -236,8 +218,9 @@ Route::middleware(['auth', 'active'])->group(function () {
         // POST (not PUT) so a replacement file can be uploaded
         Route::post('/templates/{id}', [\App\Http\Controllers\Admin\DocumentTemplateController::class, 'update'])->whereNumber('id');
         Route::delete('/templates/{id}', [\App\Http\Controllers\Admin\DocumentTemplateController::class, 'destroy'])->whereNumber('id');
-        Route::get('/escalations', [\App\Http\Controllers\CartEscalationController::class, 'index']);
-        Route::post('/escalations/{id}/resolve', [\App\Http\Controllers\CartEscalationController::class, 'resolve']);
+        // The Admin's overdue documents are the Overdue tab of All Documents (same rule as the dashboard's Overdue
+        // card); the separate "Overdue Documents" page was removed from the menu in Dec 2026 and old links land there
+        Route::redirect('/escalations', '/admin/documents?tab=overdue');
     });
 
     // Receiving Routes

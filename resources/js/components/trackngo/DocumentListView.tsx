@@ -11,7 +11,7 @@ import { getArtaDaysLeft } from '@/lib/arta';
 import { isCurrentHolder } from '@/lib/document-holder';
 import { qrDataUrl, useTrackingLink } from '@/lib/qr';
 import type { StandardizedStatus } from '@/lib/status-helper';
-import { getStandardizedStatus, isFinalizedOrArchived } from '@/lib/status-helper';
+import { getStandardizedStatus } from '@/lib/status-helper';
 import { cn } from '@/lib/utils';
 
 export type DocumentListTab = {
@@ -39,8 +39,6 @@ export type DocumentListViewProps = {
     allFilter?: (doc: any) => boolean;
     createLabel?: string;
     onCreate?: () => void;
-    /** Delete endpoint for roles that have one (Admin) */
-    deleteUrl?: (doc: any) => string;
     exportFileName: string;
     /** Extra line under the status pill (e.g. the Mayor's "Waiting to be routed") */
     rowNote?: (doc: any) => React.ReactNode;
@@ -56,11 +54,13 @@ const textButton = 'rounded-md px-2 py-1 text-[13px] font-medium transition-colo
 
 function filedTime(doc: any): number {
     const t = new Date(doc.date_filed || doc.created_at || 0).getTime();
+
     return isNaN(t) ? 0 : t;
 }
 
 function formatDate(doc: any): string {
     const t = filedTime(doc);
+
     return t ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }) : 'N/A';
 }
 
@@ -78,7 +78,6 @@ export function DocumentListView({
     allFilter = () => true,
     createLabel,
     onCreate,
-    deleteUrl,
     exportFileName,
     rowNote,
     bulkAction,
@@ -109,6 +108,7 @@ export function DocumentListView({
         const handleSent = (e: Event) => {
             reload();
             const created = (e as CustomEvent).detail;
+
             if (created?.document_id) {
                 setActiveTab('all');
                 setCurrentPage(1);
@@ -130,7 +130,9 @@ export function DocumentListView({
         if (highlightId === null) {
             return;
         }
+
         const timer = setTimeout(() => setHighlightId(null), 8000);
+
         return () => clearTimeout(timer);
     }, [highlightId]);
 
@@ -163,6 +165,7 @@ export function DocumentListView({
         allTabs.forEach(tab => {
             counts[tab.id] = documents.filter(tab.match).length;
         });
+
         return counts;
     }, [allTabs, documents]);
 
@@ -174,6 +177,7 @@ export function DocumentListView({
             if (!tab.match(doc)) {
                 return false;
             }
+
             const stdStatus = getStandardizedStatus(doc.status);
             const matchesSearch = !q || [
                 doc.reference_number, doc.tracking_number, doc.title, doc.sender, doc.submitter?.name,
@@ -191,13 +195,16 @@ export function DocumentListView({
                 if (a.document_id === highlightId) {
                     return -1;
                 }
+
                 if (b.document_id === highlightId) {
                     return 1;
                 }
             }
+
             const diff = sortKey === 'date'
                 ? filedTime(a) - filedTime(b) || a.document_id - b.document_id
                 : String(a.reference_number || '').localeCompare(String(b.reference_number || ''));
+
             return sortDir === 'asc' ? diff : -diff;
         });
 
@@ -206,6 +213,7 @@ export function DocumentListView({
 
     const paginatedDocs = useMemo(() => {
         const start = (currentPage - 1) * pageSize;
+
         return filteredDocs.slice(start, start + pageSize);
     }, [filteredDocs, currentPage, pageSize]);
 
@@ -266,9 +274,11 @@ export function DocumentListView({
 
     const printQr = () => {
         const win = window.open('', '_blank', 'width=420,height=560');
+
         if (!win || !qrDoc) {
             return;
         }
+
         win.document.write(`<html><head><title>${qrValue}</title></head><body style="font-family:sans-serif;text-align:center;padding:24px">
             <img src="${qrImage}" style="width:240px;height:240px" onload="window.print()" />
             <h2 style="margin:12px 0 4px">${qrValue}</h2><p style="margin:0;color:#555">${qrDoc.reference_number}</p>
@@ -345,19 +355,27 @@ export function DocumentListView({
                             type="text"
                             placeholder="Search by reference no., tracking no., title, sender, or office..."
                             value={searchQuery}
-                            onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
+                            onChange={(e) => {
+ setSearchQuery(e.target.value); setCurrentPage(1); 
+}}
                             className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-700 placeholder:text-slate-400 focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
                         />
                     </div>
-                    <select value={filterType} onChange={(e) => { setFilterType(e.target.value); setCurrentPage(1); }} className={filterSelect}>
+                    <select value={filterType} onChange={(e) => {
+ setFilterType(e.target.value); setCurrentPage(1); 
+}} className={filterSelect}>
                         <option value="">All Document Types</option>
                         {documentTypes.map((t: any) => <option key={t.type_id} value={t.type_id}>{t.type_name}</option>)}
                     </select>
-                    <select value={filterDept} onChange={(e) => { setFilterDept(e.target.value); setCurrentPage(1); }} className={cn(filterSelect, 'max-w-[260px]')}>
+                    <select value={filterDept} onChange={(e) => {
+ setFilterDept(e.target.value); setCurrentPage(1); 
+}} className={cn(filterSelect, 'max-w-[260px]')}>
                         <option value="">All Departments</option>
                         {departments.map((d: any) => <option key={d.department_id} value={d.department_id}>{d.department_name}</option>)}
                     </select>
-                    <select value={filterStatus} onChange={(e) => { setFilterStatus(e.target.value); setCurrentPage(1); }} className={filterSelect}>
+                    <select value={filterStatus} onChange={(e) => {
+ setFilterStatus(e.target.value); setCurrentPage(1); 
+}} className={filterSelect}>
                         <option value="">All Statuses</option>
                         {statusOptions.map(s => <option key={s} value={s}>{s}</option>)}
                     </select>
@@ -431,6 +449,7 @@ export function DocumentListView({
                                 {paginatedDocs.map((doc: any) => {
                                     const url = `${basePath}/${doc.document_id}`;
                                     const mine = needsAction(doc);
+
                                     return (
                                         <tr
                                             key={doc.document_id}
@@ -491,20 +510,7 @@ export function DocumentListView({
                                             <td className="px-4 py-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                                                 <Link href={url} className={cn(textButton, 'text-[#0066cc] hover:bg-blue-50')}>Open</Link>
                                                 <button type="button" onClick={() => setQrDoc(doc)} className={cn(textButton, 'text-slate-600 hover:bg-slate-100')}>QR</button>
-                                                {/* Finished documents are official records: never deleted (the server refuses too) */}
-                                                {deleteUrl && !isFinalizedOrArchived(doc.status) && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            if (confirm(`Are you sure you want to delete document ${doc.reference_number}?`)) {
-                                                                router.delete(deleteUrl(doc));
-                                                            }
-                                                        }}
-                                                        className={cn(textButton, 'text-red-600 hover:bg-red-50')}
-                                                    >
-                                                        Delete
-                                                    </button>
-                                                )}
+                                                {/* No Delete: documents are official records, nobody deletes them (not even the Admin) */}
                                             </td>
                                         </tr>
                                     );
