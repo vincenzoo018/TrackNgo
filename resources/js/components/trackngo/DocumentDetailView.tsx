@@ -1,7 +1,9 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { AlertCircle, ArrowLeft, CheckCircle2, FilePlus2, Lock, Package, PenLine, PencilLine, UserCheck } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { DigitalCopySaveMode, DigitalCopySaveResult } from '@/components/trackngo/AreaTextModal';
 import { BaseModal } from '@/components/trackngo/BaseModal';
+import { DigitalCopyCard } from '@/components/trackngo/DigitalCopyCard';
 import DiscussionAuditTimeline from '@/components/trackngo/DiscussionAuditTimeline';
 import { ComplianceActions, DocumentCompliancePanel } from '@/components/trackngo/DocumentCompliancePanel';
 import { DocumentCorrectionModal, findReturner } from '@/components/trackngo/DocumentCorrectionModal';
@@ -182,7 +184,12 @@ export function DocumentDetailView({
         }] : []),
         ...attachments
             .filter((a: any) => a.file_path)
-            .map((a: any) => ({ key: `att-${a.attachment_id}`, label: a.file_name, url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!, attachmentId: a.attachment_id as number })),
+            .map((a: any) => ({
+                key: `att-${a.attachment_id}`,
+                label: a.kind === 'digital_copy' ? 'Digital Copy (Word)' : a.file_name,
+                url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!,
+                attachmentId: a.attachment_id as number,
+            })),
         ...earlierVersions.flatMap(v => [
             { key: `rev-${v.revision_id}`, label: `Version ${v.version_number} (earlier)`, url: documentFileUrl(doc.document_id, 'revision', v.file_path, v.revision_id)!, attachmentId: null, revisionId: v.revision_id },
             ...(v.signed_file_path ? [{
@@ -256,6 +263,31 @@ export function DocumentDetailView({
         } catch {
             // The text stays visible in the viewer even if saving failed
         }
+    };
+
+    // Area OCR → "Save to document": the checked text of a page goes into the document's ONE digital copy (Word).
+    // A page already in the copy comes back as "exists" and the person chooses Add below or Replace.
+    const reloadDigitalCopy = () => router.reload({ only: ['dbDocument', 'dbAuditTrail', 'dbAttachments'] });
+    const saveDigitalCopy = async (pageNumber: number, text: string, mode: DigitalCopySaveMode): Promise<DigitalCopySaveResult> => {
+        const res = await fetch(`/documents/${doc.document_id}/digital-copy`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...csrfHeaders() },
+            credentials: 'same-origin',
+            body: JSON.stringify({ page: pageNumber, text, mode }),
+        });
+        const body = await res.json().catch(() => ({}));
+
+        if (res.status === 409 && body?.exists) {
+            return { status: 'exists', message: body.message || `Page ${pageNumber} is already in the digital copy.` };
+        }
+
+        if (!res.ok) {
+            throw new Error(body?.message || 'The text could not be saved to the document. Try again.');
+        }
+
+        reloadDigitalCopy();
+
+        return { status: 'saved', message: body.message || `Page ${pageNumber} was saved to the document's digital copy.` };
     };
 
     const slipData: RoutingSlipModalData = {
@@ -573,6 +605,11 @@ export function DocumentDetailView({
                                 signatureBlocks={signatures.required && activeFile?.key === 'main' && mainKind !== 'other' ? blocks : []}
                                 jumpToEndKey={signatureJump}
                                 onOcrText={activeFile?.key === 'main' && !isHidden ? saveOcrText : undefined}
+                                // Page numbers of the main document (or its signed copy, same pages) only
+                                onSaveDigitalCopy={doc.can_save_digital_copy && !isHidden && (activeFile?.key === 'main' || activeFile?.key === 'signed')
+                                    ? saveDigitalCopy
+                                    : undefined}
+                                digitalCopyPages={doc.digital_copy?.pages ?? []}
                                 isConfidential={isHidden}
                                 selectedText={selectedOcrText}
                                 onTextSelect={setSelectedOcrText}
@@ -687,6 +724,17 @@ export function DocumentDetailView({
                         <DocumentCompliancePanel doc={doc} role={role} />
 
                         <PaperOriginalCard doc={doc} />
+
+                        {doc.digital_copy && (
+                            <DigitalCopyCard
+                                documentId={doc.document_id}
+                                reference={doc.reference_number}
+                                copy={doc.digital_copy}
+                                onView={() => showAttachment(doc.digital_copy.attachment_id)}
+                                canEdit={Boolean(doc.can_save_digital_copy) && !isHidden}
+                                onChanged={reloadDigitalCopy}
+                            />
+                        )}
 
                         <Card
                             title="Routing Slip"

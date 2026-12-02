@@ -1,4 +1,3 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
     ScanText,
     Download,
@@ -9,6 +8,8 @@ import {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    ChevronUp,
+    Search,
     FileText,
     Lock,
     MousePointer,
@@ -22,15 +23,17 @@ import {
     PanelTop,
     PanelBottom,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { csrfHeaders } from '@/lib/csrf';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { AreaTextModal } from '@/components/trackngo/AreaTextModal';
+import type { DigitalCopySaveMode, DigitalCopySaveResult } from '@/components/trackngo/AreaTextModal';
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
 import { SignatureStampLayer } from '@/components/trackngo/SignatureStampLayer';
+import { csrfHeaders } from '@/lib/csrf';
 import { extractTextFromUrl, readPdfArea } from '@/lib/ocr';
 // Legacy PDF.js build with the bundled worker (see lib/pdfjs.ts)
 import * as pdfjsLib from '@/lib/pdfjs';
 import type { SignatureBlock } from '@/lib/signed-pdf';
+import { cn } from '@/lib/utils';
 
 // Only needed for PDFs with CJK / non-embedded standard fonts; jsDelivr mirrors the exact npm version
 const PDFJS_ASSETS = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}`;
@@ -39,11 +42,24 @@ const DEFAULT_SCALE = 1.15;
 type FileKind = 'pdf' | 'image' | 'docx' | 'unsupported' | 'none';
 
 function detectFileKind(url?: string | null): FileKind {
-    if (!url) return 'none';
+    if (!url) {
+        return 'none';
+    }
+
     const ext = url.split(/[?#]/)[0].split('.').pop()?.toLowerCase() || '';
-    if (ext === 'pdf') return 'pdf';
-    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)) return 'image';
-    if (ext === 'docx') return 'docx';
+
+    if (ext === 'pdf') {
+        return 'pdf';
+    }
+
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)) {
+        return 'image';
+    }
+
+    if (ext === 'docx') {
+        return 'docx';
+    }
+
     return 'unsupported';
 }
 
@@ -87,6 +103,13 @@ export interface IntegratedDocumentViewerProps {
      * the viewer selects the text they want to comment on themselves.
      */
     highlights?: string[];
+    /**
+     * Area OCR → "Save to document": keeps the checked text of the shown page in the document's digital copy (Word).
+     * Resolves with the outcome to show. Omitted where it is not allowed (or for files other than the document).
+     */
+    onSaveDigitalCopy?: (pageNumber: number, text: string, mode: DigitalCopySaveMode) => Promise<DigitalCopySaveResult>;
+    /** Pages already in the digital copy: saving one of them again asks Add below or Replace */
+    digitalCopyPages?: number[];
 }
 
 /** Text compared without case or whitespace (PDF text layers split words and lines unpredictably) */
@@ -94,7 +117,10 @@ const compact = (value: string) => value.toLowerCase().replace(/\s+/g, '');
 
 /** Marks the text-layer spans that belong to a commented passage */
 function markSavedHighlights(layer: HTMLElement | null, quotes: string[]): void {
-    if (!layer) return;
+    if (!layer) {
+        return;
+    }
+
     const spans = Array.from(layer.querySelectorAll<HTMLElement>('span')).filter(s => !s.classList.contains('markedContent') && (s.textContent || '').trim());
     spans.forEach(s => s.classList.remove('tng-saved-highlight'));
 
@@ -109,7 +135,9 @@ function markSavedHighlights(layer: HTMLElement | null, quotes: string[]): void 
     quotes.map(compact).filter(q => q.length >= 3).forEach(quote => {
         for (let at = full.indexOf(quote); at !== -1; at = full.indexOf(quote, at + quote.length)) {
             ranges.forEach(([start, end, span]) => {
-                if (start < at + quote.length && end > at) span.classList.add('tng-saved-highlight');
+                if (start < at + quote.length && end > at) {
+                    span.classList.add('tng-saved-highlight');
+                }
             });
         }
     });
@@ -117,20 +145,34 @@ function markSavedHighlights(layer: HTMLElement | null, quotes: string[]): void 
 
 /** Wraps commented passages found inside single text nodes of a rendered Word document in <mark> */
 function markDocxHighlights(container: HTMLElement | null, quotes: string[]): void {
-    if (!container) return;
+    if (!container) {
+        return;
+    }
+
     container.querySelectorAll('mark.tng-saved-mark').forEach(mark => mark.replaceWith(document.createTextNode(mark.textContent || '')));
     container.normalize();
 
     const wanted = quotes.map(q => q.replace(/\s+/g, ' ').trim()).filter(q => q.length >= 3);
-    if (wanted.length === 0) return;
+
+    if (wanted.length === 0) {
+        return;
+    }
+
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
     const nodes: Text[] = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        nodes.push(node as Text);
+    }
 
     nodes.forEach(node => {
         const text = node.textContent || '';
         const quote = wanted.find(q => text.toLowerCase().includes(q.toLowerCase()));
-        if (!quote) return;
+
+        if (!quote) {
+            return;
+        }
+
         const at = text.toLowerCase().indexOf(quote.toLowerCase());
         const range = document.createRange();
         range.setStart(node, at);
@@ -142,10 +184,157 @@ function markDocxHighlights(container: HTMLElement | null, quotes: string[]): vo
     });
 }
 
+// ── Find in document ───────────────────────────────────────────────────────────────────────────────────────
+
+/** Where each match of the search is: page number (PDF; 0 for Word / OCR text) and its order on that page */
+type SearchHit = { page: number; index: number };
+const NO_HITS: SearchHit[] = [];
+
+/** Start offsets of every non-overlapping match of `needle` in `haystack` */
+function occurrences(haystack: string, needle: string): number[] {
+    const found: number[] = [];
+
+    if (!needle) {
+        return found;
+    }
+
+    let at = haystack.indexOf(needle);
+
+    while (at !== -1) {
+        found.push(at);
+        at = haystack.indexOf(needle, at + needle.length);
+    }
+
+    return found;
+}
+
+/** The non-empty spans of a PDF.js text layer, in reading order (the same items page.getTextContent() returns) */
+function textLayerSpans(layer: HTMLElement): HTMLElement[] {
+    return Array.from(layer.querySelectorAll<HTMLElement>('span')).filter(s => !s.classList.contains('markedContent') && (s.textContent || '').trim());
+}
+
+/**
+ * Marks the spans of a rendered PDF page that hold a search match (compared without case or spaces, like the
+ * commented-passage highlights); the `current`-th match on this page is marked as current and returned.
+ */
+function markPdfSearch(layer: HTMLElement | null, query: string, current: number | null): HTMLElement | null {
+    if (!layer) {
+        return null;
+    }
+
+    const spans = textLayerSpans(layer);
+    spans.forEach(s => s.classList.remove('tng-search-hit', 'tng-search-current'));
+    const needle = compact(query);
+
+    if (!needle) {
+        return null;
+    }
+
+    let full = '';
+    const ranges: [number, number, HTMLElement][] = [];
+    spans.forEach(span => {
+        const text = compact(span.textContent || '');
+        ranges.push([full.length, full.length + text.length, span]);
+        full += text;
+    });
+
+    let currentSpan: HTMLElement | null = null;
+    occurrences(full, needle).forEach((at, n) => {
+        ranges.forEach(([start, end, span]) => {
+            if (start < at + needle.length && end > at) {
+                span.classList.add('tng-search-hit');
+
+                if (n === current) {
+                    span.classList.add('tng-search-current');
+                    currentSpan ??= span;
+                }
+            }
+        });
+    });
+
+    return currentSpan;
+}
+
+/** Removes the search marks from a rendered Word document */
+function clearDocxSearch(container: HTMLElement | null): void {
+    if (!container) {
+        return;
+    }
+
+    container.querySelectorAll('mark.tng-search-mark').forEach(mark => mark.replaceWith(document.createTextNode(mark.textContent || '')));
+    container.normalize();
+}
+
+/** Wraps every match (within one run of text) of a rendered Word document in <mark>; returns the marks in order */
+function markDocxSearch(container: HTMLElement | null, query: string): HTMLElement[] {
+    clearDocxSearch(container);
+    const needle = query.trim().toLowerCase();
+
+    if (!container || !needle) {
+        return [];
+    }
+
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        nodes.push(node as Text);
+    }
+
+    const marks: HTMLElement[] = [];
+    nodes.forEach(node => {
+        // From the end, so earlier offsets of the same text node stay valid while wrapping
+        occurrences((node.textContent || '').toLowerCase(), needle).reverse().forEach(at => {
+            const range = document.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + needle.length);
+            const mark = document.createElement('mark');
+            mark.className = 'tng-search-mark';
+            range.surroundContents(mark);
+            marks.push(mark);
+        });
+    });
+
+    // Back into reading order
+    return marks.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+}
+
+/** The search as a pattern over OCR text: case-insensitive, any whitespace between words */
+function searchPattern(query: string): RegExp | null {
+    const words = query.trim().split(/\s+/).filter(Boolean).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+    return words.length ? new RegExp(`(${words.join('\\s+')})`, 'gi') : null;
+}
+
+/** OCR text with the search matches marked (the current one stands out) */
+function withSearchMarks(text: string, query: string, current: number): React.ReactNode {
+    const pattern = searchPattern(query);
+
+    if (!pattern) {
+        return text;
+    }
+
+    let n = -1;
+
+    return text.split(pattern).map((part, i) => {
+        if (i % 2 === 0) {
+            return <React.Fragment key={i}>{part}</React.Fragment>;
+        }
+
+        n++;
+
+        return <mark key={i} data-search-hit={n} className={cn('tng-search-mark', n === current && 'is-current')}>{part}</mark>;
+    });
+}
+
 /** OCR text with the commented passages marked */
 function withHighlights(text: string, quotes: string[]): React.ReactNode {
     const wanted = quotes.map(q => q.trim()).filter(q => q.length >= 3);
-    if (wanted.length === 0) return text;
+
+    if (wanted.length === 0) {
+        return text;
+    }
+
     const escaped = wanted.map(q => q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'));
     const parts = text.split(new RegExp(`(${escaped.join('|')})`, 'gi'));
 
@@ -175,6 +364,8 @@ export default function IntegratedDocumentViewer({
     jumpToEndKey = 0,
     onOcrText,
     highlights = [],
+    onSaveDigitalCopy,
+    digitalCopyPages = [],
 }: IntegratedDocumentViewerProps) {
     // Stable list for the effects below (the prop is a new array on every render)
     const highlightKey = highlights.join('\u0000');
@@ -230,6 +421,8 @@ export default function IntegratedDocumentViewer({
     const [areaOcrNotice, setAreaOcrNotice] = useState<string | null>(null);
     // Each Area OCR run opens a fresh result dialog
     const [areaOcrRun, setAreaOcrRun] = useState(0);
+    // The page the last Area OCR box was read from
+    const [areaOcrPage, setAreaOcrPage] = useState(1);
     const [isAreaScanning, setIsAreaScanning] = useState<boolean>(false);
 
     // References
@@ -306,7 +499,9 @@ export default function IntegratedDocumentViewer({
 
     // Load PDF Document
     useEffect(() => {
-        if (!isPdf || !url || isConfidential) return;
+        if (!isPdf || !url || isConfidential) {
+            return;
+        }
 
         let isMounted = true;
         const loadingTask = pdfjsLib.getDocument({
@@ -318,13 +513,19 @@ export default function IntegratedDocumentViewer({
 
         loadingTask.promise
             .then((pdf) => {
-                if (!isMounted) return;
+                if (!isMounted) {
+                    return;
+                }
+
                 pdfDocRef.current = pdf;
                 setNumPages(pdf.numPages);
                 markLoaded(url);
             })
             .catch((err: any) => {
-                if (!isMounted) return;
+                if (!isMounted) {
+                    return;
+                }
+
                 console.warn('PDF.js load notice:', err);
                 markLoaded(url, err?.status === 404 || err?.name === 'MissingPDFException'
                     ? 'The file is missing from storage.'
@@ -340,25 +541,41 @@ export default function IntegratedDocumentViewer({
 
     // Render DOCX files to HTML in the browser (docx-preview is loaded only when needed)
     useEffect(() => {
-        if (kind !== 'docx' || !url || isConfidential) return;
+        if (kind !== 'docx' || !url || isConfidential) {
+            return;
+        }
 
         let cancelled = false;
         (async () => {
             try {
                 const res = await fetch(url);
-                if (!res.ok) throw new Error(res.status === 404 ? 'The file is missing from storage.' : `The file could not be downloaded (HTTP ${res.status}).`);
+
+                if (!res.ok) {
+                    throw new Error(res.status === 404 ? 'The file is missing from storage.' : `The file could not be downloaded (HTTP ${res.status}).`);
+                }
+
                 const blob = await res.blob();
                 const { renderAsync } = await import('docx-preview');
-                if (cancelled || !docxContainerRef.current) return;
+
+                if (cancelled || !docxContainerRef.current) {
+                    return;
+                }
+
                 docxContainerRef.current.innerHTML = '';
                 await renderAsync(blob, docxContainerRef.current, undefined, {
                     inWrapper: true,
                     breakPages: true,
                     ignoreLastRenderedPageBreak: true,
                 });
-                if (!cancelled) markLoaded(url);
+
+                if (!cancelled) {
+                    markLoaded(url);
+                }
             } catch (err: any) {
-                if (cancelled) return;
+                if (cancelled) {
+                    return;
+                }
+
                 console.warn('DOCX preview notice:', err);
                 markLoaded(url, err?.message?.startsWith('The file') ? err.message : 'This Word document could not be displayed.');
             }
@@ -371,7 +588,9 @@ export default function IntegratedDocumentViewer({
 
     // Render Page to Canvas
     const renderPage = useCallback(async () => {
-        if (!pdfDocRef.current || !canvasRef.current) return;
+        if (!pdfDocRef.current || !canvasRef.current) {
+            return;
+        }
 
         try {
             // A new zoom/page cancels the in-flight render (one canvas cannot host two renders)
@@ -382,7 +601,10 @@ export default function IntegratedDocumentViewer({
             setPageViewPort({ width: viewport.width, height: viewport.height });
 
             const canvas = canvasRef.current;
-            if (!canvas) return;
+
+            if (!canvas) {
+                return;
+            }
 
             // Handle High-DPI screens for crisp typography
             const dpr = window.devicePixelRatio || 1;
@@ -404,7 +626,9 @@ export default function IntegratedDocumentViewer({
             const items: TextItemBounds[] = [];
 
             textContent.items.forEach((item: any, idx: number) => {
-                if (!item.str || item.str.trim() === '' || !item.transform) return;
+                if (!item.str || item.str.trim() === '' || !item.transform) {
+                    return;
+                }
 
                 // PDF.js transform: [scaleX, skewY, skewX, scaleY, transX, transY]
                 const tx = item.transform[4];
@@ -429,6 +653,7 @@ export default function IntegratedDocumentViewer({
             // Invisible, selectable text over the page: the viewer drags over the words they want to comment on
             // (scanned pages have no text layer: use Area OCR or the OCR Text view)
             const layer = textLayerRef.current;
+
             if (layer) {
                 textLayerTaskRef.current?.cancel();
                 layer.replaceChildren();
@@ -439,7 +664,10 @@ export default function IntegratedDocumentViewer({
                 setTextLayerVersion(v => v + 1);
             }
         } catch (err: any) {
-            if (err?.name === 'RenderingCancelledException' || err?.name === 'AbortException') return;
+            if (err?.name === 'RenderingCancelledException' || err?.name === 'AbortException') {
+                return;
+            }
+
             console.error('Error rendering PDF page:', err);
         }
     }, [pageNumber, scale]);
@@ -460,9 +688,173 @@ export default function IntegratedDocumentViewer({
         }
     }, [isPdf, isLoading, loadError, pageNumber, scale, renderPage]);
 
+    // ── Find in document: every page of a PDF, a Word file, or the OCR text (photos have no text layer) ──────────
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    // Matches belong to the search they were found for (file, view and words), so old counts never show
+    const [searchResult, setSearchResult] = useState<{ key: string; hits: SearchHit[] } | null>(null);
+    const [searchCurrent, setSearchCurrent] = useState(0);
+    // Bumped on every move to a match, so "next" with a single match still brings it back into view
+    const [searchJump, setSearchJump] = useState(0);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+    // Each PDF page's text is read once per file (compared without case or spaces)
+    const pageTextCacheRef = useRef<{ url: string | null; pages: Map<number, string> }>({ url: null, pages: new Map() });
+    const docxMarksRef = useRef<HTMLElement[]>([]);
+    const searchTarget: 'pdf' | 'docx' | 'ocr' | null = viewMode === 'text' || kind === 'image'
+        ? (hasOcrText ? 'ocr' : null)
+        : kind === 'pdf' ? 'pdf' : kind === 'docx' ? 'docx' : null;
+    const activeQuery = searchOpen ? searchQuery.trim() : '';
+    const searchKey = `${searchTarget}|${url}|${activeQuery}`;
+    const searchHits = activeQuery && searchTarget && searchResult?.key === searchKey ? searchResult.hits : NO_HITS;
+    const searching = Boolean(activeQuery && searchTarget && searchResult?.key !== searchKey);
+    const currentHit = searchHits[searchCurrent] ?? null;
+
+    /** Scrolls the document stage (not the whole page) so the element is in the middle */
+    const scrollIntoBox = (el: Element | null) => {
+        const box = scrollBoxRef.current;
+
+        if (!el || !box) {
+            return;
+        }
+
+        const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - box.clientHeight / 2;
+        box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    };
+
+    // Find every match (shortly after typing stops)
+    useEffect(() => {
+        if (!activeQuery || !searchTarget || (searchTarget !== 'ocr' && !loadedCurrent)) {
+            if (kind === 'docx') {
+                clearDocxSearch(docxContainerRef.current);
+                docxMarksRef.current = [];
+            }
+
+            return;
+        }
+
+        let cancelled = false;
+        const key = searchKey;
+        const timer = setTimeout(async () => {
+            const hits: SearchHit[] = [];
+
+            if (searchTarget === 'pdf' && pdfDocRef.current) {
+                if (pageTextCacheRef.current.url !== url) {
+                    pageTextCacheRef.current = { url, pages: new Map() };
+                }
+
+                const cache = pageTextCacheRef.current.pages;
+                const needle = compact(activeQuery);
+
+                for (let p = 1; p <= numPages && !cancelled; p++) {
+                    if (!cache.has(p)) {
+                        const page = await pdfDocRef.current.getPage(p);
+                        const content = await page.getTextContent();
+                        cache.set(p, content.items.map((item: any) => (item.str && item.str.trim() ? compact(item.str) : '')).join(''));
+                    }
+
+                    occurrences(cache.get(p) || '', needle).forEach((_, index) => hits.push({ page: p, index }));
+                }
+            } else if (searchTarget === 'docx') {
+                docxMarksRef.current = markDocxSearch(docxContainerRef.current, activeQuery);
+                docxMarksRef.current.forEach((_, index) => hits.push({ page: 0, index }));
+            } else if (searchTarget === 'ocr') {
+                const pattern = searchPattern(activeQuery);
+                const count = pattern ? ((ocrText || '').match(pattern)?.length ?? 0) : 0;
+
+                for (let index = 0; index < count; index++) {
+                    hits.push({ page: 0, index });
+                }
+            }
+
+            if (cancelled) {
+                return;
+            }
+
+            setSearchResult({ key, hits });
+            setSearchCurrent(0);
+            setSearchJump(j => j + 1);
+
+            // PDF: open the page of the first match (the person can still page through freely afterwards)
+            if (searchTarget === 'pdf' && hits.length > 0) {
+                setPageNumber(hits[0].page);
+            }
+
+            // A photo's matches are in its OCR text: show that view
+            if (searchTarget === 'ocr' && hits.length > 0) {
+                setViewMode('text');
+            }
+        }, 250);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [activeQuery, searchTarget, searchKey, url, loadedCurrent, numPages, ocrText, kind]);
+
+    // PDF: mark the matches on the shown page; scroll to the current one
+    useEffect(() => {
+        const current = searchTarget === 'pdf' && currentHit && currentHit.page === pageNumber ? currentHit.index : null;
+        const span = markPdfSearch(textLayerRef.current, searchTarget === 'pdf' ? activeQuery : '', current);
+
+        if (span) {
+            scrollIntoBox(span);
+        }
+    // scrollIntoBox only reads refs
+     
+    }, [searchTarget, activeQuery, currentHit, pageNumber, textLayerVersion, searchJump]);
+
+    // Word file / OCR text: the current match stands out and is scrolled into view
+    useEffect(() => {
+        if (searchTarget === 'docx') {
+            docxMarksRef.current.forEach((mark, i) => mark.classList.toggle('is-current', i === searchCurrent));
+            scrollIntoBox(docxMarksRef.current[searchCurrent] ?? null);
+        } else if (searchTarget === 'ocr' && searchHits.length > 0) {
+            const box = scrollBoxRef.current;
+            setTimeout(() => scrollIntoBox(box?.querySelector(`mark[data-search-hit="${searchCurrent}"]`) ?? null), 50);
+        }
+     
+    }, [searchTarget, searchCurrent, searchHits, searchJump]);
+
+    const goToMatch = (step: 1 | -1) => {
+        if (searchHits.length === 0) {
+            return;
+        }
+
+        const next = (searchCurrent + step + searchHits.length) % searchHits.length;
+        setSearchCurrent(next);
+        setSearchJump(j => j + 1);
+
+        // PDF: open the page of that match
+        if (searchTarget === 'pdf') {
+            setPageNumber(searchHits[next].page);
+        }
+    };
+    const openSearch = () => {
+        setSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.select(), 0);
+    };
+    const closeSearch = (from?: Element | null) => {
+        setSearchOpen(false);
+        setSearchQuery('');
+        // Focus stays in the viewer (not the page), so Ctrl+F opens this search again
+        from?.closest<HTMLElement>('[data-document-viewer]')?.focus({ preventScroll: true });
+    };
+    const canSearch = isPdf || kind === 'docx' || hasOcrText;
+    const searchStatus = !searchTarget
+        ? 'Use Scan Text first to search this file'
+        : searching
+            ? 'Searching…'
+            : !activeQuery
+                ? ''
+                : searchHits.length === 0
+                    ? 'No matches'
+                    : `${searchCurrent + 1} of ${searchHits.length}${searchTarget === 'pdf' && currentHit ? ` · page ${currentHit.page}` : ''}`;
+
     // Scan Text: real OCR of the shown file (PDF text layer, Tesseract for scans / photos, Word paragraphs)
     const handleScanText = async () => {
-        if (!url || isScanning) return;
+        if (!url || isScanning) {
+            return;
+        }
 
         setIsScanning(true);
         setScanProgress('Reading document...');
@@ -479,6 +871,7 @@ export default function IntegratedDocumentViewer({
                 const words = text.split(/\s+/).filter(Boolean).length;
                 setScanSuccessMessage(`OCR complete: ${words.toLocaleString()} words read from the document.`);
                 onOcrText?.(text);
+
                 if (!(isPdf && pageTextItems.length > 0)) {
                     // Photos, scans and Word files have no PDF text layer: show the text that was read
                     setViewMode('text');
@@ -496,7 +889,10 @@ export default function IntegratedDocumentViewer({
     // Copy Handler: Copies selected text if available, otherwise copies all recognized OCR text
     const handleCopyAction = () => {
         const textToCopy = activeInlineSelection?.text || selectedText || ocrText || pageTextItems.map(i => i.str).join(' ');
-        if (!textToCopy) return;
+
+        if (!textToCopy) {
+            return;
+        }
 
         navigator.clipboard.writeText(textToCopy);
         setCopiedText(true);
@@ -542,7 +938,10 @@ export default function IntegratedDocumentViewer({
 
     // The audit trail records the export; the server words the entry (nothing is written as typed in the browser)
     const logExportAction = (event: 'ocr_txt' | 'ocr_json' | 'ocr_docx') => {
-        if (!documentId) return;
+        if (!documentId) {
+            return;
+        }
+
         void fetch(`/documents/${documentId}/log-action`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...csrfHeaders() },
@@ -553,13 +952,18 @@ export default function IntegratedDocumentViewer({
 
     // Text the viewer highlighted by dragging over the page: offer Copy / Comment right above it
     const handlePageTextSelection = () => {
-        if (mode !== 'text') return;
+        if (mode !== 'text') {
+            return;
+        }
+
         const selection = window.getSelection();
         const text = selection?.toString().replace(/\s+/g, ' ').trim() || '';
         const box = pageBoxRef.current;
+
         if (!selection || !text || !box || selection.rangeCount === 0 || !textLayerRef.current?.contains(selection.anchorNode)) {
             return;
         }
+
         const rect = selection.getRangeAt(0).getBoundingClientRect();
         const origin = box.getBoundingClientRect();
         setActiveInlineSelection({ text, x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width });
@@ -568,10 +972,15 @@ export default function IntegratedDocumentViewer({
 
     // Area Selection Mouse Handlers
     const handleOverlayMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-        if (mode !== 'area') return;
+        if (mode !== 'area') {
+            return;
+        }
 
         const rect = overlayRef.current?.getBoundingClientRect();
-        if (!rect) return;
+
+        if (!rect) {
+            return;
+        }
 
         const startX = e.clientX - rect.left;
         const startY = e.clientY - rect.top;
@@ -585,10 +994,15 @@ export default function IntegratedDocumentViewer({
     };
 
     const handleOverlayMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-        if (!isDrawingArea || !areaStart) return;
+        if (!isDrawingArea || !areaStart) {
+            return;
+        }
 
         const rect = overlayRef.current?.getBoundingClientRect();
-        if (!rect) return;
+
+        if (!rect) {
+            return;
+        }
 
         const currentX = e.clientX - rect.left;
         const currentY = e.clientY - rect.top;
@@ -602,7 +1016,10 @@ export default function IntegratedDocumentViewer({
     };
 
     const handleOverlayMouseUp = () => {
-        if (!isDrawingArea) return;
+        if (!isDrawingArea) {
+            return;
+        }
+
         setIsDrawingArea(false);
 
         if (selectionBox && (selectionBox.width < 15 || selectionBox.height < 15)) {
@@ -613,14 +1030,18 @@ export default function IntegratedDocumentViewer({
     // Area OCR: the box drawn on the page is read from the file itself at up to 300 dpi (not from the screen), cleaned,
     // its curved lines straightened, and shown as paragraphs to correct, copy or download (see readPdfArea)
     const handleRunOcrOnArea = async () => {
-        if (!selectionBox || !pdfDocRef.current) return;
+        if (!selectionBox || !pdfDocRef.current) {
+            return;
+        }
 
         setIsAreaScanning(true);
         setAreaOcrNotice(null);
         let extracted = '';
+        // The page the box was drawn on (kept for "Save to document", even if the page changes while reading)
+        const scannedPage = pageNumber;
 
         try {
-            const page = await pdfDocRef.current.getPage(pageNumber);
+            const page = await pdfDocRef.current.getPage(scannedPage);
             const viewport = page.getViewport({ scale });
             const [ax, ay] = viewport.convertToPdfPoint(selectionBox.x, selectionBox.y);
             const [bx, by] = viewport.convertToPdfPoint(selectionBox.x + selectionBox.width, selectionBox.y + selectionBox.height);
@@ -640,6 +1061,7 @@ export default function IntegratedDocumentViewer({
         }
 
         setAreaOcrRun((run) => run + 1);
+        setAreaOcrPage(scannedPage);
         setAreaOcrResult(extracted);
         onTextSelect?.(extracted);
     };
@@ -647,8 +1069,10 @@ export default function IntegratedDocumentViewer({
     // DOM Native Text Selection Handler
     const handleNativeTextSelection = () => {
         const selection = window.getSelection();
+
         if (selection && selection.toString().trim().length > 0) {
             const text = selection.toString().trim();
+
             if (onTextSelect) {
                 onTextSelect(text);
             }
@@ -818,8 +1242,21 @@ export default function IntegratedDocumentViewer({
                 )}
             </div>
 
-            {/* Right Actions: Scan Text, Copy, Export, Open / Download, Dock */}
+            {/* Right Actions: Find, Scan Text, Copy, Export, Open / Download, Dock */}
             <div className="flex flex-wrap items-center gap-2">
+                {canSearch && (
+                    <button
+                        type="button"
+                        onClick={(e) => (searchOpen ? closeSearch(e.currentTarget) : openSearch())}
+                        className={cn(toolButton, searchOpen && 'border-[var(--tng-blue-600)] text-[var(--tng-blue-700)]')}
+                        title="Find words in the document (Ctrl+F)"
+                        aria-pressed={searchOpen}
+                    >
+                        <Search className="h-3.5 w-3.5 text-slate-500" />
+                        <span>Find</span>
+                    </button>
+                )}
+
                 {hasFileStage && (
                     <button
                         type="button"
@@ -925,7 +1362,9 @@ export default function IntegratedDocumentViewer({
                 className="text-[14px] text-slate-800 leading-relaxed whitespace-pre-wrap select-text"
                 onMouseUp={handleNativeTextSelection}
             >
-                {withHighlights(ocrText || '', highlightList)}
+                {searchTarget === 'ocr' && activeQuery
+                    ? withSearchMarks(ocrText || '', activeQuery, searchCurrent)
+                    : withHighlights(ocrText || '', highlightList)}
             </div>
         </div>
     );
@@ -933,8 +1372,57 @@ export default function IntegratedDocumentViewer({
     const showFile = !isLoading && !loadError;
 
     return (
-        <div className={cn("flex flex-col w-full rounded-[8px] border border-slate-200 bg-white overflow-hidden", className)}>
+        <div
+            className={cn("flex flex-col w-full rounded-[8px] border border-slate-200 bg-white overflow-hidden outline-none", className)}
+            // Ctrl+F / Cmd+F inside the viewer searches the document (instead of the browser's find on the page)
+            data-document-viewer
+            tabIndex={-1}
+            onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && canSearch) {
+                    e.preventDefault();
+                    openSearch();
+                }
+            }}
+        >
             {(canZoom || hasOcrText) && renderInlineToolbar()}
+
+            {/* Find in document */}
+            {searchOpen && (
+                <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-2 shrink-0" role="search">
+                    <div className="relative min-w-[200px] max-w-md flex-1">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                            ref={searchInputRef}
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    goToMatch(e.shiftKey ? -1 : 1);
+                                } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    closeSearch(e.currentTarget);
+                                }
+                            }}
+                            placeholder="Find in document"
+                            aria-label="Find in document"
+                            className="h-8 w-full rounded-md border border-slate-200 bg-white pl-8 pr-2 text-[13px] text-slate-800 outline-none placeholder:text-slate-400 focus:border-[var(--tng-blue-600)] focus:ring-2 focus:ring-[var(--tng-blue-600)]/15"
+                        />
+                    </div>
+                    <span className="min-w-[96px] text-[12px] text-slate-500 tabular-nums" aria-live="polite">{searchStatus}</span>
+                    <div className="flex items-center gap-1">
+                        <button type="button" onClick={() => goToMatch(-1)} disabled={searchHits.length === 0} className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-30" title="Previous match (Shift+Enter)" aria-label="Previous match">
+                            <ChevronUp className="h-4 w-4" />
+                        </button>
+                        <button type="button" onClick={() => goToMatch(1)} disabled={searchHits.length === 0} className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-30" title="Next match (Enter)" aria-label="Next match">
+                            <ChevronDown className="h-4 w-4" />
+                        </button>
+                        <button type="button" onClick={(e) => closeSearch(e.currentTarget)} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Close (Esc)" aria-label="Close search">
+                            <X className="h-4 w-4" />
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* OCR progress (scanned pages and photos take a few seconds each) */}
             {isScanning && scanProgress && (
@@ -1096,7 +1584,10 @@ export default function IntegratedDocumentViewer({
                                         type="button"
                                         onClick={() => {
                                             setActiveInlineSelection(null);
-                                            if (onTextSelect) onTextSelect('');
+
+                                            if (onTextSelect) {
+                                                onTextSelect('');
+                                            }
                                         }}
                                         className="p-1 rounded-[4px] hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
                                         title="Dismiss"
@@ -1197,19 +1688,27 @@ export default function IntegratedDocumentViewer({
                 /* Passages someone commented on */
                 .tng-text-layer span.tng-saved-highlight { background: rgba(250, 204, 21, 0.38); border-radius: 2px; }
                 mark.tng-saved-mark { background: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px; padding: 0 1px; }
+
+                /* Find in document: every match, and the current one */
+                .tng-text-layer span.tng-search-hit { background: rgba(251, 146, 60, 0.35); border-radius: 2px; }
+                .tng-text-layer span.tng-search-current { background: rgba(234, 88, 12, 0.55); }
+                mark.tng-search-mark { background: rgba(251, 146, 60, 0.4); color: inherit; border-radius: 2px; padding: 0 1px; }
+                mark.tng-search-mark.is-current { background: rgba(234, 88, 12, 0.6); outline: 2px solid rgba(234, 88, 12, 0.35); }
             `}</style>
 
             <AreaTextModal
                 key={areaOcrRun}
                 text={areaOcrResult}
                 fileName={fileName}
-                pageNumber={pageNumber}
+                pageNumber={areaOcrPage}
+                pageSaved={digitalCopyPages.includes(areaOcrPage)}
                 onClose={() => setAreaOcrResult(null)}
                 onComment={onAddAnchoredComment ? (text) => {
                     setAreaOcrResult(null);
                     onAddAnchoredComment(text);
                 } : undefined}
                 onDownloaded={() => logExportAction('ocr_docx')}
+                onSaveToDocument={onSaveDigitalCopy ? (text, mode) => onSaveDigitalCopy(areaOcrPage, text, mode) : undefined}
             />
 
             {canDownload && (
