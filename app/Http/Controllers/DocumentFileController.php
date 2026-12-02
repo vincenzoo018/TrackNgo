@@ -17,6 +17,7 @@ use Symfony\Component\HttpFoundation\Response;
  *   /documents/{id}/files/main/{name}                   current main file
  *   /documents/{id}/files/signed/{name}                 copy with the signatures stamped
  *   /documents/{id}/files/attachment/{fileId}/{name}    correction / supporting file
+ *   /documents/{id}/files/attachment-signed/{fileId}/{name} supporting file with the signatures chosen for it stamped
  *   /documents/{id}/files/revision/{fileId}/{name}      earlier version of the main file
  *   /documents/{id}/files/revision-signed/{fileId}/{name} signed copy of an earlier version
  */
@@ -28,7 +29,7 @@ class DocumentFileController extends Controller
         return $this->serve($request, $id, $kind, null);
     }
 
-    /** attachment / revision / revision-signed */
+    /** attachment / attachment-signed / revision / revision-signed */
     public function item(Request $request, int $id, string $kind, int $fileId, string $name): Response
     {
         return $this->serve($request, $id, $kind, $fileId);
@@ -43,6 +44,7 @@ class DocumentFileController extends Controller
             'main'            => $document->attachment_path,
             'signed'          => $document->signed_file_path,
             'attachment'      => DocumentAttachment::where('document_id', $id)->findOrFail($fileId)->file_path,
+            'attachment-signed' => DocumentAttachment::where('document_id', $id)->findOrFail($fileId)->signed_file_path,
             'revision'        => DocumentRevision::where('document_id', $id)->findOrFail($fileId)->file_path,
             'revision-signed' => DocumentRevision::where('document_id', $id)->findOrFail($fileId)->signed_file_path,
             default           => null,

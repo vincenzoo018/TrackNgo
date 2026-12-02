@@ -71,13 +71,16 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
         requestAction(action, title, message, btnText);
     };
 
+    // "Sign & Approve": the supporting files the signer ticked (the main document is always signed)
+    const [stampAttachments, setStampAttachments] = useState<number[]>([]);
+
     const closeConfirm = () => setConfirmState((prev) => ({ ...prev, isOpen: false }));
     const closeSuccess = () => setSuccessState((prev) => ({ ...prev, isOpen: false }));
 
-    /** Post a workflow transition with no payload, then close the confirm dialog and show the success modal. */
-    const postAction = (url: string, { events, message, title = 'Successfully', closeOnError = false }: ConfirmedActionOptions) => {
+    /** Post a workflow transition (with an optional payload), then close the confirm dialog and show the success modal. */
+    const postAction = (url: string, { events, message, title = 'Successfully', closeOnError = false }: ConfirmedActionOptions, data: Record<string, any> = {}) => {
         setIsActionLoading(true);
-        router.post(url, {}, {
+        router.post(url, data, {
             preserveState: true,
             preserveScroll: true,
             onSuccess: () => {
@@ -148,7 +151,7 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
             message: routeSuccessMessage,
             // Close the dialog so the reason (e.g. a signature still missing) shows in the Actions panel
             closeOnError: true,
-        });
+        }, confirmState.action === 'route:approve' && doc.route_info?.holder_signs ? { stamp_attachments: stampAttachments } : {});
 
         return true;
     };
@@ -176,6 +179,8 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
         requestAction,
         requestRouteAction,
         confirmRouteAction,
+        stampAttachments,
+        setStampAttachments,
         postAction,
         postEndorse,
         postReturn,

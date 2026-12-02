@@ -440,6 +440,8 @@ export async function uploadSignedCopy(
     extension: keyof typeof COPY_TYPES = 'pdf',
     /** Version of the document file the signatures were stamped on */
     version?: number,
+    /** A supporting file's signed copy (otherwise the main document's) */
+    attachmentId?: number,
 ): Promise<void> {
     const form = new FormData();
     form.append(
@@ -455,7 +457,10 @@ export async function uploadSignedCopy(
         form.append('version', String(version));
     }
 
-    const res = await fetch(`/documents/${documentId}/signed-copy`, {
+    const endpoint = attachmentId
+        ? `/documents/${documentId}/attachments/${attachmentId}/signed-copy`
+        : `/documents/${documentId}/signed-copy`;
+    const res = await fetch(endpoint, {
         method: 'POST',
         headers: { ...csrfHeaders(), Accept: 'application/json' },
         credentials: 'same-origin',
@@ -510,4 +515,76 @@ export async function generateSignedCopy(doc: any): Promise<void> {
         },
     );
     await uploadSignedCopy(doc.document_id, bytes, doc.reference_number, signedCount, 'pdf', version);
+}
+
+/** A supporting file as the document page receives it (DocumentController@page → dbAttachments) */
+export type SignableAttachment = {
+    attachment_id: number;
+    file_name: string;
+    file_path: string;
+    kind?: string | null;
+    /** A PDF, Word or photo file a signer may choose to sign */
+    stampable?: boolean;
+    /** Signatures on it now (the signatories' current signatures that chose it) */
+    signature_ids?: number[];
+    /** Someone chose to sign it before: "Sign & Approve" starts with it ticked */
+    signed_before?: boolean;
+    signed_file_path?: string | null;
+    signed_copy_signatures?: number;
+};
+
+/** The signatories whose current signature was stamped on this supporting file, in signing order */
+function signersOf(doc: any, attachment: SignableAttachment): any[] {
+    const ids = new Set((attachment.signature_ids ?? []).map(Number));
+
+    return (doc.signatories ?? []).filter((s: any) => s.signed_at && ids.has(Number(s.signature_id ?? s.signature?.signature_id)));
+}
+
+/** Supporting files whose stamped copy is missing signatures given on them */
+export function attachmentsNeedingSignedCopy(attachments: SignableAttachment[] = []): SignableAttachment[] {
+    return attachments.filter((a) => {
+        const signed = a.signature_ids?.length ?? 0;
+        const onCopy = a.signed_file_path ? Number(a.signed_copy_signatures || 0) : 0;
+
+        return a.stampable && signed > onCopy;
+    });
+}
+
+/**
+ * Stamp the signatures chosen for each supporting file on it, the same way as the main document (PDF and photos:
+ * bottom of the last page, as a PDF; Word: a "Signatures" table at the end), and attach the copies. Only the people
+ * who chose the file are stamped on it. Always built from the original file.
+ */
+export async function generateAttachmentSignedCopies(doc: any, attachments: SignableAttachment[]): Promise<void> {
+    const version = Number(doc.revision_info?.current) || undefined;
+
+    for (const attachment of attachmentsNeedingSignedCopy(attachments)) {
+        const signers = signersOf(doc, attachment);
+        const fileUrl = documentFileUrl(doc.document_id, 'attachment', attachment.file_path, attachment.attachment_id);
+
+        if (!fileUrl || signers.length === 0) {
+            continue;
+        }
+
+        const blocks = signatureBlocks(signers);
+        const name = attachment.file_name.replace(/\.[^.]+$/, '');
+
+        try {
+            if (/\.docx$/i.test(attachment.file_path)) {
+                const { stampDocx } = await import('@/lib/signed-docx');
+                const bytes = await stampDocx(await fetchBytes(fileUrl), blocks);
+                await uploadSignedCopy(doc.document_id, bytes, name, blocks.length, 'docx', version, attachment.attachment_id);
+            } else {
+                const bytes = await buildSignedPdf(fileUrl, blocks, {
+                    reference: doc.reference_number,
+                    tracking: doc.tracking_number,
+                    title: attachment.file_name,
+                    fileName: attachment.file_name,
+                });
+                await uploadSignedCopy(doc.document_id, bytes, name, blocks.length, 'pdf', version, attachment.attachment_id);
+            }
+        } catch (err) {
+            throw new Error(`${attachment.file_name}: ${err instanceof Error ? err.message : 'the signatures could not be stamped.'}`);
+        }
+    }
 }

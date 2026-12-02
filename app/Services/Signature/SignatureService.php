@@ -6,6 +6,7 @@ use App\Contracts\AuditTrailServiceInterface;
 use App\Contracts\SignatureServiceInterface;
 use App\Models\DigitalSignature;
 use App\Models\Document;
+use App\Models\DocumentAttachment;
 use App\Models\User;
 use App\Services\Oic\OicService;
 use Illuminate\Http\UploadedFile;
@@ -22,8 +23,11 @@ class SignatureService implements SignatureServiceInterface
     /**
      * Signatures are never drawn on the spot: the image HR registered for the account is stamped,
      * snapshotted with the document so later profile changes do not alter a signed record.
+     *
+     * The main document is always signed. $attachmentIds are the supporting files the signer chose to sign as well
+     * ("Sign & Approve" file choice); each is kept with the signature together with a fingerprint of the file.
      */
-    public function stampIfDue(Document $document, User $actor, ?string $ipAddress = null): ?DigitalSignature
+    public function stampIfDue(Document $document, User $actor, ?string $ipAddress = null, array $attachmentIds = []): ?DigitalSignature
     {
         if (!$document->requires_signature) {
             return null;
@@ -48,6 +52,8 @@ class SignatureService implements SignatureServiceInterface
             ]);
         }
 
+        $supportingFiles = $this->signableAttachments($document, $attachmentIds);
+
         $signedAt = now();
         $fileHash = $document->attachment_path && Storage::disk(Document::FILE_DISK)->exists($document->attachment_path)
             ? hash_file('sha256', Storage::disk(Document::FILE_DISK)->path($document->attachment_path))
@@ -60,7 +66,7 @@ class SignatureService implements SignatureServiceInterface
         // The signature belongs to the version of the file that is current now (a later version is signed again)
         $revision = $document->currentRevision()->first();
 
-        return DB::transaction(function () use ($document, $signatory, $actor, $signedAt, $hash, $ipAddress, $revision, $capacity, $signingFor) {
+        return DB::transaction(function () use ($document, $signatory, $actor, $signedAt, $hash, $ipAddress, $revision, $capacity, $signingFor, $supportingFiles) {
             $signature = DigitalSignature::create([
                 'document_id'       => $document->document_id,
                 'revision_id'       => $revision?->revision_id,
@@ -75,16 +81,29 @@ class SignatureService implements SignatureServiceInterface
 
             $signatory->update(['signature_id' => $signature->signature_id, 'signed_at' => $signedAt]);
 
+            // The supporting files signed with it, each with a fingerprint of the file as it was signed
+            $disk = Storage::disk(Document::FILE_DISK);
+            foreach ($supportingFiles as $file) {
+                $signature->attachments()->attach($file->attachment_id, [
+                    'file_hash' => $disk->exists($file->file_path) ? hash_file('sha256', $disk->path($file->file_path)) : null,
+                ]);
+            }
+
             $total = $document->signatories()->count();
             $signed = $document->signatories()->whereNotNull('signed_at')->count();
             $role = $actor->role?->role_name;
+            $count = $supportingFiles->count();
 
             $this->auditTrailService->logDocumentAction(
                 document: $document,
                 action: 'Digital Signature Stamped',
                 description: "Registered signature of {$actor->name}" . ($role ? " ({$role})" : '')
                     . ($signingFor ? " signing for {$signingFor->name}" : '')
-                    . ' stamped on the document' . ($revision && $revision->version_number > 1 ? " (Version {$revision->version_number})" : '')
+                    . ($count > 0
+                        ? " stamped on the main document and {$count} supporting file" . ($count === 1 ? '' : 's')
+                            . ' (' . $supportingFiles->pluck('file_name')->implode(', ') . ')'
+                        : ' stamped on the document')
+                    . ($revision && $revision->version_number > 1 ? " (Version {$revision->version_number})" : '')
                     . " — signature {$signed} of {$total}.",
                 actor: $actor,
                 ipAddress: $ipAddress
@@ -174,5 +193,158 @@ class SignatureService implements SignatureServiceInterface
         }
 
         return $document->refresh();
+    }
+
+    /**
+     * Store a supporting file's copy with the signatures stamped on it so far (built in the browser after each
+     * signature that chose the file). Same rules as the main document's signed copy: a copy carrying more signatures
+     * replaces the previous one, and it must be built while the current version of the document is the one signed.
+     */
+    public function storeAttachmentSignedCopy(int $documentId, int $attachmentId, UploadedFile $file, User $actor, ?string $ipAddress = null, ?int $signatureCount = null, ?int $version = null): DocumentAttachment
+    {
+        $document = Document::findOrFail($documentId);
+        if (!$document->contentsVisibleTo($actor)) {
+            throw ValidationException::withMessages(['file' => 'Only people who can open this document can generate its signed copies.']);
+        }
+        $attachment = DocumentAttachment::where('document_id', $document->document_id)->findOrFail($attachmentId);
+
+        $signed = count($this->currentSignatureIds($document)[$attachment->attachment_id] ?? []);
+        if ($signed === 0) {
+            throw ValidationException::withMessages(['file' => 'Nobody has signed this file yet.']);
+        }
+        $signatureCount ??= $signed;
+        if ($signatureCount < 1 || $signatureCount > $signed) {
+            throw ValidationException::withMessages(['file' => 'The signed copy does not match the signatures on record. Reload the page and try again.']);
+        }
+
+        $path = $file->store('attachments/signed', Document::FILE_DISK);
+
+        try {
+            $replaced = DB::transaction(function () use ($document, $attachment, $path, $actor, $ipAddress, $signatureCount, $version) {
+                $locked = Document::whereKey($document->document_id)->lockForUpdate()->first();
+                if (($version ?? 1) !== $locked->currentVersionNumber()) {
+                    throw ValidationException::withMessages(['file' => 'A newer version of this document was uploaded. Reload the page to stamp the signatures again.']);
+                }
+                $lockedFile = DocumentAttachment::whereKey($attachment->attachment_id)->lockForUpdate()->first();
+                if ($signatureCount > count($this->currentSignatureIds($locked)[$lockedFile->attachment_id] ?? [])) {
+                    throw ValidationException::withMessages(['file' => 'The signed copy does not match the signatures on record. Reload the page and try again.']);
+                }
+                if ($lockedFile->signed_file_path && Storage::disk(Document::FILE_DISK)->exists($lockedFile->signed_file_path)
+                    && $lockedFile->signed_copy_signatures >= $signatureCount) {
+                    return false;
+                }
+
+                $previous = $lockedFile->signed_file_path;
+                $lockedFile->update(['signed_file_path' => $path, 'signed_copy_signatures' => $signatureCount]);
+
+                $this->auditTrailService->logDocumentAction(
+                    document: $locked,
+                    action: 'Signed Copy Updated',
+                    description: "Copy of the supporting file {$lockedFile->file_name} with {$signatureCount} signature"
+                        . ($signatureCount === 1 ? '' : 's') . ' stamped was attached to the document.',
+                    actor: $actor,
+                    ipAddress: $ipAddress
+                );
+
+                return ['previous' => $previous];
+            });
+        } catch (\Throwable $e) {
+            Storage::disk(Document::FILE_DISK)->delete($path);
+            throw $e;
+        }
+
+        if ($replaced === false) {
+            Storage::disk(Document::FILE_DISK)->delete($path);
+        } elseif ($replaced['previous'] && $replaced['previous'] !== $path) {
+            Storage::disk(Document::FILE_DISK)->delete($replaced['previous']);
+        }
+
+        return $attachment->refresh();
+    }
+
+    /**
+     * For the document page: whether each supporting file can be signed, the signatures on it now (current version
+     * of the document) and whether anyone ever chose to sign it (the "Sign & Approve" choice starts with those ticked).
+     *
+     * @param  \Illuminate\Support\Collection<int, DocumentAttachment>  $attachments
+     */
+    public function presentAttachments(Document $document, $attachments)
+    {
+        $current = $this->currentSignatureIds($document);
+        $signedBefore = DB::table('document_attachment_signatures')
+            ->whereIn('attachment_id', $attachments->pluck('attachment_id'))
+            ->distinct()
+            ->pluck('attachment_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        return $attachments->each(function (DocumentAttachment $attachment) use ($current, $signedBefore) {
+            $attachment->setAttribute('stampable', $attachment->isStampable());
+            $attachment->setAttribute('signature_ids', $current[$attachment->attachment_id] ?? []);
+            $attachment->setAttribute('signed_before', in_array((int) $attachment->attachment_id, $signedBefore, true));
+        });
+    }
+
+    /**
+     * A new version of the main document clears every signature (everyone signs it again), so the stamped copies of
+     * the supporting files are cleared as well; the files are deleted once the change is saved.
+     */
+    public function clearSupportingSignedCopies(Document $document): int
+    {
+        $files = DocumentAttachment::where('document_id', $document->document_id)->whereNotNull('signed_file_path')->get();
+        $paths = $files->pluck('signed_file_path')->filter()->values()->all();
+        foreach ($files as $file) {
+            $file->update(['signed_file_path' => null, 'signed_copy_signatures' => 0]);
+        }
+        if ($paths !== []) {
+            DB::afterCommit(fn () => Storage::disk(Document::FILE_DISK)->delete($paths));
+        }
+
+        return count($paths);
+    }
+
+    /**
+     * attachment id => the signatures on it that count now: those of the signatories' current signatures (a new
+     * version of the document clears them, the earlier ones stay with the version they were made on)
+     *
+     * @return array<int, list<int>>
+     */
+    private function currentSignatureIds(Document $document): array
+    {
+        $current = $document->signatories()->whereNotNull('signature_id')->pluck('signature_id');
+        if ($current->isEmpty()) {
+            return [];
+        }
+
+        return DB::table('document_attachment_signatures')
+            ->whereIn('signature_id', $current)
+            ->orderBy('signature_id')
+            ->get(['attachment_id', 'signature_id'])
+            ->groupBy('attachment_id')
+            ->map(fn ($rows) => $rows->pluck('signature_id')->map(fn ($id) => (int) $id)->values()->all())
+            ->all();
+    }
+
+    /**
+     * The supporting files chosen on "Sign & Approve": they must be this document's own files of a type that can be
+     * stamped (never the digital copy)
+     *
+     * @return \Illuminate\Support\Collection<int, DocumentAttachment>
+     */
+    private function signableAttachments(Document $document, array $attachmentIds)
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $attachmentIds), fn (int $id) => $id > 0)));
+        if ($ids === []) {
+            return collect();
+        }
+
+        $files = DocumentAttachment::where('document_id', $document->document_id)->whereIn('attachment_id', $ids)->orderBy('attachment_id')->get();
+        if ($files->count() !== count($ids) || $files->contains(fn (DocumentAttachment $file) => !$file->isStampable())) {
+            throw ValidationException::withMessages([
+                'stamp_attachments' => "Only this document's own PDF, Word or photo files can be signed. Reload the page and try again.",
+            ]);
+        }
+
+        return $files;
     }
 }

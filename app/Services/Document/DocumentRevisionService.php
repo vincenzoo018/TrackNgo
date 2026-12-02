@@ -67,12 +67,15 @@ class DocumentRevisionService
 
         // Signatures stay with the version they were made on (together with its signed copy); everyone signs the new one
         $signers = $locked->signatories()->whereNotNull('signed_at')->pluck('user_id');
+        $clearedSupporting = 0;
         if ($signers->isNotEmpty()) {
             $previous->update([
                 'signed_file_path'       => $locked->signed_file_path,
                 'signed_copy_signatures' => (int) $locked->signed_copy_signatures,
             ]);
             $locked->signatories()->update(['signature_id' => null, 'signed_at' => null]);
+            // Signed supporting files are signed again with the new version as well
+            $clearedSupporting = app(\App\Contracts\SignatureServiceInterface::class)->clearSupportingSignedCopies($locked);
             if ($locked->route_based) {
                 // The route takes the document back to them for the new signature
                 $locked->routeStops()->where('signs', true)->whereIn('user_id', $signers)->update(['approved_at' => null]);
@@ -101,6 +104,9 @@ class DocumentRevisionService
             description: "Version {$number} uploaded by {$actor->name} ({$revision->file_name}). Reason: {$reason}"
                 . ($signers->isNotEmpty()
                     ? " The {$signers->count()} signature(s) on Version {$previous->version_number} stay with that version; the signatories sign Version {$number} again."
+                    : '')
+                . ($clearedSupporting > 0
+                    ? " The signed copies of {$clearedSupporting} supporting file(s) were cleared; they are signed again with the new version."
                     : ''),
             actor: $actor,
             ipAddress: $ipAddress

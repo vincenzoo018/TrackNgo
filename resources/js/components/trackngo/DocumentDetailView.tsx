@@ -24,7 +24,7 @@ import { StepProgress } from '@/components/trackngo/StepProgress';
 import { getArtaDueDate } from '@/lib/arta';
 import { describeHolder, isCurrentHolder } from '@/lib/document-holder';
 import { qrDataUrl, useTrackingLink } from '@/lib/qr';
-import { generateSignedCopy, signatureBlocks, stampableKind } from '@/lib/signed-pdf';
+import { attachmentsNeedingSignedCopy, generateAttachmentSignedCopies, generateSignedCopy, signatureBlocks, stampableKind } from '@/lib/signed-pdf';
 import { getStandardizedStatus } from '@/lib/status-helper';
 import { documentFileUrl } from '@/lib/document-files';
 
@@ -184,12 +184,22 @@ export function DocumentDetailView({
         }] : []),
         ...attachments
             .filter((a: any) => a.file_path)
-            .map((a: any) => ({
-                key: `att-${a.attachment_id}`,
-                label: a.kind === 'digital_copy' ? 'Digital Copy (Word)' : a.file_name,
-                url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!,
-                attachmentId: a.attachment_id as number,
-            })),
+            .flatMap((a: any) => [
+                // A supporting file signers chose to sign: its stamped copy first, then the untouched original
+                ...(a.signed_file_path && (a.signature_ids?.length ?? 0) > 0 ? [{
+                    key: `attsigned-${a.attachment_id}`,
+                    label: `${a.file_name} — Signed Copy`,
+                    url: documentFileUrl(doc.document_id, 'attachment-signed', a.signed_file_path, a.attachment_id)!,
+                    attachmentId: a.attachment_id as number,
+                    signedCopy: true,
+                }] : []),
+                {
+                    key: `att-${a.attachment_id}`,
+                    label: a.kind === 'digital_copy' ? 'Digital Copy (Word)' : a.file_name,
+                    url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!,
+                    attachmentId: a.attachment_id as number,
+                },
+            ]),
         ...earlierVersions.flatMap(v => [
             { key: `rev-${v.revision_id}`, label: `Version ${v.version_number} (earlier)`, url: documentFileUrl(doc.document_id, 'revision', v.file_path, v.revision_id)!, attachmentId: null, revisionId: v.revision_id },
             ...(v.signed_file_path ? [{
@@ -217,17 +227,34 @@ export function DocumentDetailView({
         setSignatureJump(n => n + 1);
     };
 
+    // Supporting files with signatures that are not stamped on their copy yet
+    const pendingFiles = canGenerate ? attachmentsNeedingSignedCopy(attachments) : [];
+
     const generateFinalCopy = async (target: any = doc) => {
         setGenerating(true);
         setGenerateError(null);
         try {
-            await generateSignedCopy(target);
-            // Back to the default file, which is now the signed copy
-            setSelectedFileKey(null);
-            router.reload({ only: ['dbDocument', 'dbAuditTrail'] });
-            showToast(signatures.allSigned
-                ? 'Final signed copy attached to the document.'
-                : 'Signature stamped on the document. Use "Go to signatures" to see it.');
+            const summary = summarizeSignatures(target);
+            const mainDue = summary.required && summary.signed > (target.signed_file_path ? Number(target.signed_copy_signatures || 0) : 0);
+
+            if (mainDue) {
+                await generateSignedCopy(target);
+            }
+
+            // ...and on every supporting file the signers chose
+            await generateAttachmentSignedCopies(target, attachments);
+
+            if (mainDue) {
+                // Back to the default file, which is now the signed copy
+                setSelectedFileKey(null);
+            }
+
+            router.reload({ only: ['dbDocument', 'dbAuditTrail', 'dbAttachments'] });
+            showToast(!mainDue
+                ? 'Signatures stamped on the supporting files.'
+                : signatures.allSigned
+                    ? 'Final signed copy attached to the document.'
+                    : 'Signature stamped on the document. Use "Go to signatures" to see it.');
         } catch (e: any) {
             setGenerateError(e?.message || 'The signatures could not be stamped on the document. Please try again.');
         } finally {
@@ -236,17 +263,19 @@ export function DocumentDetailView({
     };
 
     // After every signature the first person who has the document open (normally the signer, right after
-    // approving) stamps it on the file, so the signed copy always shows everyone who has signed so far
+    // approving) stamps it on the file and on the supporting files they chose, so every signed copy always shows
+    // everyone who has signed it so far
     const signaturesOnCopy = doc.signed_file_path ? Number(doc.signed_copy_signatures || 0) : 0;
     const needsSignedCopy = signatures.required && signatures.signed > signaturesOnCopy && canGenerate;
-    const copyStartedFor = useRef(0);
+    const stampKey = `${signatures.signed}|${pendingFiles.map((a) => `${a.attachment_id}:${a.signature_ids?.length ?? 0}`).join(',')}`;
+    const copyStartedFor = useRef('');
     useEffect(() => {
-        if (!needsSignedCopy || copyStartedFor.current >= signatures.signed) {
+        if ((!needsSignedCopy && pendingFiles.length === 0) || copyStartedFor.current === stampKey) {
             return;
         }
-        copyStartedFor.current = signatures.signed;
+        copyStartedFor.current = stampKey;
         void Promise.resolve().then(() => generateFinalCopy());
-    }, [needsSignedCopy, signatures.signed]);
+    }, [needsSignedCopy, stampKey]);
 
     // "Scan Text" on the main document stores the text it read (fixes documents whose text was not read at upload)
     const saveOcrText = async (text: string) => {
@@ -791,6 +820,9 @@ export function DocumentDetailView({
                                 generateError={generateError}
                                 onGenerate={() => generateFinalCopy()}
                                 onViewSignedCopy={goToSignatures}
+                                attachments={attachments}
+                                filesPending={pendingFiles.length}
+                                onViewFile={(key) => showFile(key)}
                             />
                         </Card>
                     </div>

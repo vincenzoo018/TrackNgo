@@ -53,4 +53,12 @@ class DigitalSignature extends Model
     {
         return $this->belongsTo(User::class, 'signed_by_user_id', 'id');
     }
+
+    /** Supporting files the signer also chose to sign with this signature (the main document is always signed) */
+    public function attachments()
+    {
+        return $this->belongsToMany(DocumentAttachment::class, 'document_attachment_signatures', 'signature_id', 'attachment_id')
+            ->withPivot('file_hash')
+            ->withTimestamps();
+    }
 }

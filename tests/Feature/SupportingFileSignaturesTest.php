@@ -1,0 +1,253 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AuditTrail;
+use App\Models\Department;
+use App\Models\DigitalSignature;
+use App\Models\Document;
+use App\Models\DocumentAttachment;
+use App\Models\DocumentType;
+use App\Models\Role;
+use App\Models\User;
+use App\Services\Document\DocumentService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+/**
+ * "Sign & Approve" with supporting files: a person who signs on the route chooses which of the document's supporting
+ * files also get their signature (the main document always does). Each choice is kept with the signature (with a
+ * fingerprint of the file), the page shows it so the next signer starts from it, each signed supporting file gets
+ * its own stamped copy (viewed and downloaded with the PIN like the other files), and a new version of the main
+ * document clears them (everyone signs again).
+ */
+class SupportingFileSignaturesTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const SIGNATURE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+    private User $clerk;
+    private User $engineer;
+    private User $mayor;
+    private User $outsider;
+    private DocumentType $permit;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Storage::fake('local');
+        $this->withoutVite();
+        $this->withoutDefer();
+
+        foreach ([
+            'clerk'    => ['Receiving Clerk', 'Records Office'],
+            'engineer' => ['Department Head', "City Engineer's Office"],
+            'mayor'    => ['Mayor', 'Office of the City Mayor'],
+            'outsider' => ['HR', 'Human Resource Office'],
+        ] as $key => [$roleName, $office]) {
+            $role = Role::firstOrCreate(['role_name' => $roleName], ['position' => $roleName]);
+            $department = Department::create(['department_name' => $office, 'code' => strtoupper($key), 'is_active' => true]);
+            $this->{$key} = User::forceCreate([
+                'first_name' => ucfirst($key), 'last_name' => 'Staff', 'email' => "{$key}@example.test", 'password' => Hash::make('password'),
+                'role_id' => $role->role_id, 'department_id' => $department->department_id, 'is_active' => true, 'signature' => self::SIGNATURE_PNG,
+            ]);
+        }
+        $this->permit = DocumentType::create(['type_name' => 'Permit', 'arta_processing_days' => 5, 'is_active' => true]);
+    }
+
+    /**
+     * The clerk files one document: the main file and supporting files, routed to [user, signs] pairs in order
+     *
+     * @param  array<int, array{0: User, 1: bool}>  $route
+     */
+    private function fileDocument(array $route, array $supporting = ['budget.pdf', 'site-photo.png', 'letter.pdf']): Document
+    {
+        $files = array_map(fn (string $name) => str_ends_with($name, '.png')
+            ? UploadedFile::fake()->image($name, 40, 40)
+            : UploadedFile::fake()->createWithContent($name, "%PDF-1.4 {$name}"), $supporting);
+
+        return app(DocumentService::class)->createDocument([
+            'title' => 'Building Permit Application', 'type_id' => $this->permit->type_id, 'classification' => 'normal',
+            'department_id' => $route[0][0]->department_id, 'forward_to' => $route[0][0]->department_id, 'forward_to_user' => $route[0][0]->id,
+            'signatories' => array_values(array_map(fn ($stop) => $stop[0]->id, array_filter($route, fn ($stop) => $stop[1]))),
+            'route' => array_map(fn ($stop) => ['user_id' => $stop[0]->id, 'signs' => $stop[1]], $route),
+            'attachments' => $files,
+            'client' => [
+                'client_type' => 'Citizen', 'first_name' => 'Ana', 'last_name' => 'Reyes', 'barangay' => 'Central',
+                'city_municipality' => 'City of Mati', 'province' => 'Davao Oriental', 'contact_number' => '09175550123',
+                'email' => 'ana.reyes@example.test', 'receipt_mode' => 'Walk-in', 'purpose' => 'Building permit',
+            ],
+        ], UploadedFile::fake()->createWithContent('permit.pdf', '%PDF-1.4 main permit'), $this->clerk);
+    }
+
+    /** file name => attachment */
+    private function files(Document $doc): array
+    {
+        return DocumentAttachment::where('document_id', $doc->document_id)->get()->keyBy('file_name')->all();
+    }
+
+    private function signAndApprove(User $user, Document $doc, array $attachmentIds)
+    {
+        $this->actingAs($user)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
+
+        return $this->post("/documents/{$doc->document_id}/approve-next", ['stamp_attachments' => $attachmentIds]);
+    }
+
+    /** The supporting files as the document page receives them, keyed by file name */
+    private function pageFiles(User $user, string $prefix, Document $doc): array
+    {
+        return collect($this->actingAs($user)->get("/{$prefix}/documents/{$doc->document_id}")->assertOk()->viewData('page')['props']['dbAttachments'])
+            ->keyBy('file_name')->all();
+    }
+
+    private function uploadCopy(User $user, Document $doc, DocumentAttachment $file, int $signatures, int $version = 1)
+    {
+        return $this->actingAs($user)->postJson("/documents/{$doc->document_id}/attachments/{$file->attachment_id}/signed-copy", [
+            'file' => UploadedFile::fake()->createWithContent('signed.pdf', "%PDF signed {$signatures}"), 'signatures' => $signatures, 'version' => $version,
+        ]);
+    }
+
+    public function test_each_signer_chooses_the_supporting_files_and_the_next_signer_starts_from_those_choices(): void
+    {
+        $doc = $this->fileDocument([[$this->engineer, true], [$this->mayor, true]]);
+        ['budget.pdf' => $budget, 'site-photo.png' => $photo, 'letter.pdf' => $letter] = $this->files($doc);
+
+        // Nobody has chosen yet: every supporting file can be signed, none starts ticked
+        $page = $this->pageFiles($this->engineer, 'department-head', $doc);
+        $this->assertSame([true, true, true], [$page['budget.pdf']['stampable'], $page['site-photo.png']['stampable'], $page['letter.pdf']['stampable']]);
+        $this->assertFalse($page['budget.pdf']['signed_before']);
+
+        $this->signAndApprove($this->engineer, $doc, [$budget->attachment_id, $photo->attachment_id])->assertSessionHasNoErrors();
+        $this->assertSame($this->mayor->id, $doc->refresh()->current_holder_id);
+
+        // The main document is signed (as always) and the two chosen files with it, each with its fingerprint
+        $engineerSignature = DigitalSignature::where('signed_by_user_id', $this->engineer->id)->sole();
+        $this->assertEqualsCanonicalizing([$budget->attachment_id, $photo->attachment_id], $engineerSignature->attachments->pluck('attachment_id')->all());
+        $this->assertSame(
+            hash('sha256', Storage::disk('local')->get($budget->file_path)),
+            $engineerSignature->attachments->firstWhere('attachment_id', $budget->attachment_id)->pivot->file_hash,
+        );
+        $this->assertStringContainsString(
+            'stamped on the main document and 2 supporting files (budget.pdf, site-photo.png)',
+            AuditTrail::where('document_id', $doc->document_id)->where('action', 'Digital Signature Stamped')->sole()->description,
+        );
+
+        // The Mayor's choice starts from the engineer's (signed_before) and may differ: only the budget
+        $page = $this->pageFiles($this->mayor, 'mayor', $doc);
+        $this->assertSame([true, true, false], [$page['budget.pdf']['signed_before'], $page['site-photo.png']['signed_before'], $page['letter.pdf']['signed_before']]);
+        $this->assertSame([$engineerSignature->signature_id], $page['budget.pdf']['signature_ids']);
+
+        $this->signAndApprove($this->mayor, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
+        $mayorSignature = DigitalSignature::where('signed_by_user_id', $this->mayor->id)->sole();
+        $page = $this->pageFiles($this->mayor, 'mayor', $doc);
+        $this->assertSame([$engineerSignature->signature_id, $mayorSignature->signature_id], $page['budget.pdf']['signature_ids']);
+        $this->assertSame([$engineerSignature->signature_id], $page['site-photo.png']['signature_ids']);
+        $this->assertSame([], $page['letter.pdf']['signature_ids']);
+        $this->assertStringContainsString('stamped on the main document and 1 supporting file (budget.pdf)', AuditTrail::where('action', 'Digital Signature Stamped')->latest('audit_id')->first()->description);
+    }
+
+    public function test_signing_only_the_main_document_still_works_and_reviewers_sign_nothing(): void
+    {
+        $doc = $this->fileDocument([[$this->engineer, false], [$this->mayor, true]]);
+        ['budget.pdf' => $budget] = $this->files($doc);
+
+        // The engineer only reviews: a choice sent anyway is ignored, nothing is signed
+        $this->signAndApprove($this->engineer, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
+        $this->assertSame(0, DigitalSignature::count());
+
+        // The Mayor signs only the main document
+        $this->signAndApprove($this->mayor, $doc, [])->assertSessionHasNoErrors();
+        $this->assertSame(0, DigitalSignature::where('signed_by_user_id', $this->mayor->id)->sole()->attachments()->count());
+        $this->assertStringContainsString('Mayor) stamped on the document', AuditTrail::where('action', 'Digital Signature Stamped')->sole()->description);
+        $this->assertSame([], $this->pageFiles($this->mayor, 'mayor', $doc)['budget.pdf']['signature_ids']);
+    }
+
+    public function test_only_this_documents_own_stampable_files_can_be_chosen(): void
+    {
+        $doc = $this->fileDocument([[$this->engineer, true]]);
+        $other = $this->fileDocument([[$this->mayor, true]]);
+        $otherFile = DocumentAttachment::where('document_id', $other->document_id)->first();
+        $digitalCopy = DocumentAttachment::create([
+            'document_id' => $doc->document_id, 'user_id' => $this->engineer->id, 'file_name' => 'Digital copy.docx',
+            'file_path' => 'digital-copies/x.docx', 'file_size' => 10, 'file_type' => 'docx', 'kind' => DocumentAttachment::KIND_DIGITAL_COPY,
+        ]);
+
+        foreach ([$otherFile->attachment_id, $digitalCopy->attachment_id, 999999] as $wrong) {
+            $this->signAndApprove($this->engineer, $doc, [$wrong])->assertSessionHasErrors('stamp_attachments');
+        }
+        $this->signAndApprove($this->engineer, $doc, ['not-a-number'])->assertSessionHasErrors('stamp_attachments.0');
+
+        // Nothing was signed and the document did not move
+        $this->assertSame(0, DigitalSignature::count());
+        $this->assertSame($this->engineer->id, $doc->refresh()->current_holder_id);
+        $this->assertFalse($this->pageFiles($this->engineer, 'department-head', $doc)['Digital copy.docx']['stampable']);
+    }
+
+    public function test_a_signed_supporting_file_gets_its_own_stamped_copy_opened_and_downloaded_like_the_others(): void
+    {
+        $doc = $this->fileDocument([[$this->engineer, true], [$this->mayor, true]]);
+        ['budget.pdf' => $budget, 'letter.pdf' => $letter] = $this->files($doc);
+        $this->signAndApprove($this->engineer, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
+
+        // Unsigned file, too many signatures, or someone who cannot open the document: refused
+        $this->uploadCopy($this->mayor, $doc, $letter, 1)->assertStatus(422)->assertJsonValidationErrors('file');
+        $this->uploadCopy($this->mayor, $doc, $budget, 2)->assertStatus(422);
+        $this->uploadCopy($this->outsider, $doc, $budget, 1)->assertStatus(422);
+
+        $this->uploadCopy($this->mayor, $doc, $budget, 1)->assertOk()->assertJson(['signed_copy_signatures' => 1]);
+        $firstCopy = $budget->refresh()->signed_file_path;
+        $this->assertNotNull($firstCopy);
+        $this->assertSame(1, AuditTrail::where('document_id', $doc->document_id)->where('description', 'like', '%supporting file budget.pdf with 1 signature stamped%')->count());
+
+        // The Mayor signs it too: the copy with 2 signatures replaces the first; an older copy never comes back
+        $this->signAndApprove($this->mayor, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
+        $this->uploadCopy($this->mayor, $doc, $budget, 2)->assertOk();
+        $this->uploadCopy($this->mayor, $doc, $budget, 1)->assertOk()->assertJson(['signed_copy_signatures' => 2]);
+        Storage::disk('local')->assertMissing($firstCopy);
+        $budget->refresh();
+
+        // Opened in the viewer by the people handling it, never by others
+        $name = basename($budget->signed_file_path);
+        $this->actingAs($this->engineer)->get("/documents/{$doc->document_id}/files/attachment-signed/{$budget->attachment_id}/{$name}")->assertOk();
+        $this->actingAs($this->outsider)->get("/documents/{$doc->document_id}/files/attachment-signed/{$budget->attachment_id}/{$name}")->assertForbidden();
+
+        // Downloaded with the document PIN: the signed copy, or the untouched original
+        $this->engineer->forceFill(['document_pin' => Hash::make('135790')])->save();
+        $export = fn (array $extra) => $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/export", ['pin' => '135790', 'attachment_id' => $budget->attachment_id] + $extra);
+        $this->assertStringContainsString('Signed_budget.pdf', $export(['variant' => 'signed'])->assertOk()->headers->get('content-disposition'));
+        $this->assertStringContainsString('budget.pdf', $export([])->assertOk()->headers->get('content-disposition'));
+        $this->assertSame(1, AuditTrail::where('description', 'like', 'Signed copy of the attached file budget.pdf%')->count());
+    }
+
+    public function test_a_new_version_clears_the_signed_supporting_files_and_the_choice_is_offered_again(): void
+    {
+        $doc = $this->fileDocument([[$this->engineer, true], [$this->mayor, true]]);
+        ['budget.pdf' => $budget] = $this->files($doc);
+        $this->signAndApprove($this->engineer, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
+        $this->uploadCopy($this->mayor, $doc, $budget, 1)->assertOk();
+        $signedCopy = $budget->refresh()->signed_file_path;
+
+        // Returned to the clerk, who uploads Version 2: everyone signs again, the budget's stamped copy is cleared
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number'])->assertSessionHasNoErrors();
+        $this->actingAs($this->clerk)->postJson("/documents/{$doc->document_id}/revisions", [
+            'file' => UploadedFile::fake()->createWithContent('permit-v2.pdf', '%PDF-1.4 corrected'), 'reason' => 'Corrected the lot number',
+        ])->assertOk();
+
+        $budget->refresh();
+        $this->assertSame([null, 0], [$budget->signed_file_path, $budget->signed_copy_signatures]);
+        Storage::disk('local')->assertMissing($signedCopy);
+        $this->assertStringContainsString('signed copies of 1 supporting file(s) were cleared', AuditTrail::where('action', 'Revision Created')->sole()->description);
+
+        // The earlier choice is still offered first, but it no longer counts as signed
+        $page = $this->pageFiles($this->clerk, 'receiving', $doc);
+        $this->assertTrue($page['budget.pdf']['signed_before']);
+        $this->assertSame([], $page['budget.pdf']['signature_ids']);
+        // A copy stamped with the old signature is refused
+        $this->uploadCopy($this->clerk, $doc, $budget, 1, 2)->assertStatus(422);
+    }
+}

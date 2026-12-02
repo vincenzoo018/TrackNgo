@@ -342,7 +342,8 @@ class DocumentService implements DocumentServiceInterface
         $result = $this->oic->withActingContext($document, $actor, fn () => in_array($action, self::APPROVING_ACTIONS, true)
             // The signature and the move succeed or fail together
             ? DB::transaction(function () use ($document, $action, $params, $actor, $ipAddress) {
-                $this->signatureService->stampIfDue($document, $actor, $ipAddress);
+                // The main document is always signed; the supporting files the signer ticked are signed too
+                $this->signatureService->stampIfDue($document, $actor, $ipAddress, (array) ($params['stamp_attachments'] ?? []));
 
                 return $this->performWorkflowAction($document, $action, $params, $actor, $ipAddress);
             })

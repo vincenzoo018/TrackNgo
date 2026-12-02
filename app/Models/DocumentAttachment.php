@@ -20,10 +20,34 @@ class DocumentAttachment extends Model
         'file_type',
         'reason',
         'kind',
+        'signed_file_path',
+        'signed_copy_signatures',
+    ];
+
+    protected $casts = [
+        'signed_copy_signatures' => 'integer',
     ];
 
     /** The Word copy built from the pages saved with Area OCR (DigitalCopyService) */
     public const KIND_DIGITAL_COPY = 'digital_copy';
+
+    /** Files a signature can be stamped on: PDF and photos (stamped into a PDF), Word (a "Signatures" table) */
+    public const STAMPABLE_EXTENSIONS = ['pdf', 'docx', 'png', 'jpg', 'jpeg'];
+
+    /** A supporting file the signers may choose to sign (not the digital copy, and a type that can be stamped) */
+    public function isStampable(): bool
+    {
+        return $this->kind === null
+            && in_array(strtolower(pathinfo((string) $this->file_path, PATHINFO_EXTENSION)), self::STAMPABLE_EXTENSIONS, true);
+    }
+
+    /** Every signature stamped on this file (all versions of the document; see SignatureService for the current ones) */
+    public function signatures()
+    {
+        return $this->belongsToMany(DigitalSignature::class, 'document_attachment_signatures', 'attachment_id', 'signature_id')
+            ->withPivot('file_hash')
+            ->withTimestamps();
+    }
 
     public function document()
     {
