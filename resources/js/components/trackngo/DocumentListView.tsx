@@ -45,6 +45,8 @@ export type DocumentListViewProps = {
     /** Bulk action on the selected rows (e.g. the Mayor's batch endorse) */
     bulkAction?: { label: string; run: (ids: number[]) => void };
     statusOptions?: StandardizedStatus[];
+    /** The Overdue tab (off for the Receiving Clerk, whose overdue documents are on the ARTA Timeline page) */
+    showOverdueTab?: boolean;
 };
 
 type SortKey = 'date' | 'ref';
@@ -82,6 +84,7 @@ export function DocumentListView({
     rowNote,
     bulkAction,
     statusOptions = ['Received', 'Ongoing', 'Sent', 'Returned'],
+    showOverdueTab = true,
 }: DocumentListViewProps) {
     // ?tab=overdue (the dashboard's Overdue card) opens that tab
     const requestedTab = new URLSearchParams(usePage().url.split('?')[1] ?? '').get('tab');
@@ -157,8 +160,8 @@ export function DocumentListView({
         returnedTab,
         ...tabs,
         // Still open past the ARTA deadline (DocumentListQuery::overdue counts the dashboard's Overdue card the same way)
-        { id: 'overdue', label: 'Overdue', match: (doc: any) => (getArtaDaysLeft(doc) ?? 0) < 0 },
-    ], [needsAction, needsActionLabel, allLabel, allFilter, returnedTab, tabs]);
+        ...(showOverdueTab ? [{ id: 'overdue', label: 'Overdue', match: (doc: any) => (getArtaDaysLeft(doc) ?? 0) < 0 }] : []),
+    ], [needsAction, needsActionLabel, allLabel, allFilter, returnedTab, tabs, showOverdueTab]);
 
     const tabCounts = useMemo(() => {
         const counts: Record<string, number> = {};

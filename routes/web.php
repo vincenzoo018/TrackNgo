@@ -60,6 +60,11 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::post('/documents/{id}/signed-copy', [\App\Http\Controllers\SignatureController::class, 'storeSignedCopy'])->name('documents.signedCopy');
         // Text read from the document file by OCR in the browser (upload, or "Scan Text" in the viewer)
         Route::post('/documents/{id}/ocr-text', [\App\Http\Controllers\DocumentController::class, 'saveOcrText'])->name('documents.ocrText');
+        // Area OCR → "Save to document": the checked text of a page goes into the document's digital copy (Word)
+        Route::post('/documents/{id}/digital-copy', [\App\Http\Controllers\DocumentDigitalCopyController::class, 'store'])->whereNumber('id')->name('documents.digitalCopy');
+        // Digital Copy card: change the order of the pages, or take a page out
+        Route::post('/documents/{id}/digital-copy/pages/{page}/move', [\App\Http\Controllers\DocumentDigitalCopyController::class, 'move'])->whereNumber(['id', 'page'])->name('documents.digitalCopy.move');
+        Route::delete('/documents/{id}/digital-copy/pages/{page}', [\App\Http\Controllers\DocumentDigitalCopyController::class, 'destroy'])->whereNumber(['id', 'page'])->name('documents.digitalCopy.remove');
 
         // Edit Metadata and new versions of the main file; who may is checked by App\Policies\DocumentPolicy
         // (config/document_permissions.php) on every request
@@ -319,7 +324,10 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::delete('/employees/{employee}', [\App\Http\Controllers\HR\EmployeeController::class, 'destroy'])->name('hr.employees.destroy');
         
         // User Accounts Management (HR Override employee info & department assignments)
-        Route::get('/users', [\App\Http\Controllers\Admin\UserController::class, 'index'])->name('hr.users.index');
+        // HR manages accounts on Employee Records (add, edit incl. office / PIN reset, deactivate); the separate
+        // "User Accounts" page listed the same accounts and was removed from HR's menu (Dec 2026). The update and
+        // override endpoints below stay (still guarded by AccountGuard).
+        Route::redirect('/users', '/hr/employees')->name('hr.users.index');
         Route::put('/users/{id}', [\App\Http\Controllers\Admin\UserController::class, 'update'])->name('hr.users.update');
         Route::post('/users/{id}/override-role', [\App\Http\Controllers\Admin\UserController::class, 'overrideRole'])->name('hr.users.overrideRole');
         

@@ -109,8 +109,10 @@ export default function TrackDocument() {
             <header className="flex h-14 shrink-0 items-center justify-between gap-3 bg-[var(--tng-blue-900)] px-4 shadow-md sm:h-16 sm:px-6">
                 <div className="flex min-w-0 items-center gap-2.5">
                     <img
-                        src="/mati-logo.png"
-                        alt="Mati Logo"
+                        src="/image/mati-seal-192.webp"
+                        alt="Seal of the City of Mati"
+                        width={192}
+                        height={214}
                         className="h-8 w-8 sm:h-10 sm:w-10"
                         onError={(e) =>
                             (e.currentTarget.style.display = 'none')

@@ -74,6 +74,10 @@ class DocumentController extends Controller
         $revisions = app(\App\Services\Document\DocumentRevisionService::class);
         $document->setAttribute('revision_info', $canView ? $revisions->present($document) : null);
         $document->setAttribute('abilities', $revisions->abilities($document, $user));
+        // Digital copy (Word) built from the pages saved with Area OCR, and whether this viewer may add to it
+        $digitalCopyAllowed = $canView && !$document->isRecordOnlyFor($user) && !$user->hasRole('CART');
+        $document->setAttribute('digital_copy', $digitalCopyAllowed ? app(\App\Services\Document\DigitalCopyService::class)->present($document) : null);
+        $document->setAttribute('can_save_digital_copy', $digitalCopyAllowed);
         // Internal documents never pass through the clerk: the page shows where the paper original is kept, and
         // whoever has the document records it there
         $paper = $document->is_internal ? $document->physicalLocations()->with(['department', 'recorder'])->first() : null;

@@ -239,16 +239,24 @@ class AccountAndAccessTest extends TestCase
         $overdue = $this->fileDocument();
         $finishedLate = $this->fileDocument();
         $this->fileDocument(); // still within its period
-        $overdue->forceFill(['arta_due_date' => now()->subDays(3)->toDateString()])->save();
+        $overdue->forceFill(['date_filed' => now()->subDays(14), 'arta_due_date' => now()->subDays(3)->toDateString()])->save();
         $finishedLate->forceFill(['arta_due_date' => now()->subDays(10)->toDateString(), 'status' => 'completed', 'completed_at' => now()->subDays(2)])->save();
+        // An internal document past its deadline: record only for the clerk (no deadlines), counted for the Admin
+        $this->fileDocument()->forceFill(['is_internal' => true, 'date_filed' => now()->subDays(14), 'arta_due_date' => now()->subDays(4)->toDateString()])->save();
 
-        // The card opens the list's Overdue tab, which applies the same rule to the same documents
-        foreach ([[$this->admin, 'admin'], [$this->clerk, 'receiving']] as [$user, $prefix]) {
-            $this->actingAs($user)->get("/{$prefix}")->assertInertia(fn (Assert $page) => $page
-                ->component('dashboard/Index')
-                ->where('kpiMetrics.overdueDocuments', 1)
-                ->where('kpiLinks.overdue', "/{$prefix}/documents?tab=overdue"));
-        }
+        // The Admin's card opens the list's Overdue tab, which applies the same rule to the same documents
+        $this->actingAs($this->admin)->get('/admin')->assertInertia(fn (Assert $page) => $page
+            ->component('dashboard/Index')
+            ->where('kpiMetrics.overdueDocuments', 2)
+            ->where('kpiLinks.overdue', '/admin/documents?tab=overdue'));
+
+        // The clerk's card opens the ARTA Timeline (external documents only; My Documents has no Overdue tab)
+        $this->actingAs($this->clerk)->get('/receiving')->assertInertia(fn (Assert $page) => $page
+            ->component('dashboard/Index')
+            ->where('kpiMetrics.overdueDocuments', 1)
+            ->where('kpiLinks.overdue', '/receiving/arta-timeline'));
+        $timeline = collect($this->actingAs($this->clerk)->get('/receiving/arta-timeline')->assertOk()->viewData('page')['props']['followUp']);
+        $this->assertSame([$overdue->document_id], $timeline->where('status', 'overdue')->pluck('document_id')->values()->all());
     }
 
     public function test_nobody_changes_their_own_role_office_or_status(): void

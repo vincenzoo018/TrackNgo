@@ -40,8 +40,6 @@ import {
     Cell,
 } from 'recharts';
 import { toast } from 'sonner';
-import TablePagination from '@/components/trackngo/TablePagination';
-import TabNavigation, { TabItem } from '@/components/trackngo/TabNavigation';
 import TableActionButtons from '@/components/trackngo/TableActionButtons';
 
 export interface Metrics {
@@ -91,19 +89,6 @@ export interface StatusItem {
     color: string;
 }
 
-export interface ActivityLog {
-    id: number;
-    timestamp: string;
-    action: string;
-    userName: string;
-    userRole: string;
-    department: string;
-    documentRef: string;
-    /** Only sent to the Admin */
-    ipAddress: string | null;
-    description: string | null;
-}
-
 export interface DepartmentOption {
     id: number;
     name: string;
@@ -117,7 +102,6 @@ interface ReportsProps {
     weeklyVolume: VolumeItem[];
     monthlyTrend: MonthlyTrendItem[];
     statusDistribution: StatusItem[];
-    activityLogs: ActivityLog[];
     insights: string[];
     isFullAccess: boolean;
     currentRole: string;
@@ -148,7 +132,6 @@ export default function ReportsIndex({
     weeklyVolume = [],
     monthlyTrend = [],
     statusDistribution = [],
-    activityLogs = [],
     insights = [],
     isFullAccess = false,
     currentRole = 'admin',
@@ -161,10 +144,6 @@ export default function ReportsIndex({
     // Local filter state
     const [selectedRange, setSelectedRange] = useState(filters.range || 'all');
     const [selectedDept, setSelectedDept] = useState(filters.department || 'all');
-    const [activitySearch, setActivitySearch] = useState('');
-    const [activityActionFilter, setActivityActionFilter] = useState('ALL');
-    const [logPage, setLogPage] = useState(1);
-    const [logPageSize, setLogPageSize] = useState(20);
     const [deptSearch, setDeptSearch] = useState('');
     const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
     const [isExportingCsv, setIsExportingCsv] = useState(false);
@@ -180,53 +159,7 @@ export default function ReportsIndex({
         );
     };
 
-    // Filtered Activity Logs
-    const filteredLogs = useMemo(() => {
-        return activityLogs.filter((log) => {
-            // Action category filter
-            if (activityActionFilter === 'SECURITY' && !['login', 'logout', 'session'].some((a) => log.action.toLowerCase().includes(a))) {
-                return false;
-            }
-            if (activityActionFilter === 'WORKFLOW' && ['login', 'logout', 'session'].some((a) => log.action.toLowerCase().includes(a))) {
-                return false;
-            }
-
-            // Text search
-            if (!activitySearch.trim()) return true;
-            const query = activitySearch.toLowerCase();
-            return (
-                log.action.toLowerCase().includes(query) ||
-                log.userName.toLowerCase().includes(query) ||
-                log.userRole.toLowerCase().includes(query) ||
-                log.department.toLowerCase().includes(query) ||
-                log.documentRef.toLowerCase().includes(query) ||
-                (log.ipAddress || '').toLowerCase().includes(query) ||
-                (log.description && log.description.toLowerCase().includes(query))
-            );
-        });
-    }, [activityLogs, activitySearch, activityActionFilter]);
-    // Network addresses reach the Admin only (ReportService), so the column shows only when they are there
-    const showIp = activityLogs.some((log) => Boolean(log.ipAddress));
-
-    const activityCounts = useMemo(() => {
-        let workflowCount = 0;
-        let securityCount = 0;
-        activityLogs.forEach((l) => {
-            const isSec = ['login', 'logout', 'session'].some((a) => l.action.toLowerCase().includes(a));
-            if (isSec) securityCount++;
-            else workflowCount++;
-        });
-        return {
-            all: activityLogs.length,
-            workflow: workflowCount,
-            security: securityCount,
-        };
-    }, [activityLogs]);
-
-    const paginatedLogs = useMemo(() => {
-        const start = (logPage - 1) * logPageSize;
-        return filteredLogs.slice(start, start + logPageSize);
-    }, [filteredLogs, logPage, logPageSize]);
+    // (The activity log was removed from Reports in Dec 2026: it repeated the Audit Trail page)
 
     // Filtered Department Bottlenecks Table
     const filteredBottlenecks = useMemo(() => {
@@ -279,14 +212,6 @@ export default function ReportsIndex({
                 csvContent += `"${v.day}",${v.volume}\n`;
             });
             csvContent += `\n`;
-
-            // Section 4: Activity Logs
-            csvContent += `=== 4. AUDIT & ACTIVITY LOGS ===\n`;
-            csvContent += `Timestamp,Action,User,Role,Department,Document Reference,${showIp ? 'IP Address,' : ''}Description\n`;
-            activityLogs.forEach((log) => {
-                const desc = (log.description || '').replace(/"/g, '""');
-                csvContent += `"${log.timestamp}","${log.action}","${log.userName}","${log.userRole}","${log.department}","${log.documentRef}",${showIp ? `"${log.ipAddress || ''}",` : ''}"${desc}"\n`;
-            });
 
             // Trigger file download
             const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -395,7 +320,7 @@ export default function ReportsIndex({
                             disabled={isExportingCsv}
                             className="inline-flex items-center gap-2 rounded-lg bg-[#0066cc] px-4 py-2 text-[14px] font-medium text-white hover:bg-[#005bb5] shadow-xs hover:shadow-sm transition-all disabled:opacity-60"
                             style={{ fontFamily: "'Segoe UI', Roboto, sans-serif" }}
-                            title="Export analytics and activity logs to CSV"
+                            title="Export the analytics to CSV"
                         >
                             <FileSpreadsheet className="h-4 w-4 text-white shrink-0" />
                             <span>{isExportingCsv ? 'Exporting...' : 'Export CSV'}</span>
@@ -719,145 +644,6 @@ export default function ReportsIndex({
                     </div>
                 </div>
 
-                {/* ── USER-SPECIFIC ACTIVITY LOGS (AUDIT TRAIL) ──────────────── */}
-                <div className="tng-snap rounded-xl border border-[var(--tng-slate-200)] bg-white shadow-xs overflow-hidden">
-                    <div className="p-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/50">
-                        <h2 className="text-[18px] md:text-[20px] font-medium text-[#0066cc]">
-                            Activity Log
-                        </h2>
-
-                        {/* Search */}
-                        <div className="relative w-full sm:w-80">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-                            <input
-                                type="text"
-                                value={activitySearch}
-                                onChange={(e) => { setActivitySearch(e.target.value); setLogPage(1); }}
-                                placeholder="Search reference, name or action"
-                                className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-xs focus:outline-hidden focus:border-blue-500 focus:ring-1 focus:ring-blue-500 bg-white"
-                            />
-                        </div>
-                    </div>
-
-                    {/* Standardized Tabbed Navigation */}
-                    <div className="px-4 pt-3 bg-white border-b border-slate-100">
-                        <TabNavigation
-                            tabs={[
-                                { id: 'ALL', label: 'All', count: activityCounts.all },
-                                { id: 'WORKFLOW', label: 'Document actions', count: activityCounts.workflow },
-                                { id: 'SECURITY', label: 'Sign-ins', count: activityCounts.security },
-                            ]}
-                            activeTab={activityActionFilter}
-                            onChange={(tabId) => {
-                                setActivityActionFilter(tabId);
-                                setLogPage(1);
-                            }}
-                        />
-                    </div>
-
-                    <div className="overflow-x-auto w-full">
-                        <table className="w-full text-left border-collapse text-[13px] text-slate-700">
-                            <thead className="border-b border-[var(--tng-slate-200)] bg-[var(--tng-slate-50)] text-slate-600">
-                                <tr>
-                                    <th className="px-4 py-3 text-left text-[14px] font-normal text-slate-600">Timestamp</th>
-                                    <th className="px-4 py-3 text-left text-[14px] font-normal text-slate-600">Action</th>
-                                    <th className="px-4 py-3 text-left text-[14px] font-normal text-slate-600">User</th>
-                                    <th className="px-4 py-3 text-left text-[14px] font-normal text-slate-600">Role</th>
-                                    <th className="px-4 py-3 text-left text-[14px] font-normal text-slate-600">Department</th>
-                                    <th className="px-4 py-3 text-left text-[14px] font-normal text-slate-600">Document Ref</th>
-                                    {showIp && <th className="px-4 py-3 text-left font-mono text-[13px] font-normal text-slate-600">IP Address</th>}
-                                    <th className="px-4 py-3 text-left text-[14px] font-normal text-slate-600">Description</th>
-                                    <th className="px-4 py-3 text-right text-[14px] font-normal text-slate-600">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100 font-normal">
-                                {paginatedLogs.length > 0 ? (
-                                    paginatedLogs.map((log) => {
-                                        const actionLower = log.action.toLowerCase();
-                                        const isApproval = ['approve', 'completed', 'endorse', 'release'].some((a) =>
-                                             actionLower.includes(a)
-                                        );
-                                        const isWarning = ['return', 'reject', 'escalat', 'overdue', 'reported'].some((a) =>
-                                             actionLower.includes(a)
-                                        );
-                                        const isAuth = ['login', 'logout'].some((a) => actionLower.includes(a));
-
-                                        return (
-                                            <tr key={log.id} className="group transition-colors odd:bg-white even:bg-slate-50/75 hover:bg-blue-50/40">
-                                                <td className="px-4 py-3 text-slate-500 font-mono text-[13px] font-normal whitespace-nowrap">
-                                                    {log.timestamp}
-                                                </td>
-                                                <td className="px-4 py-3 whitespace-nowrap">
-                                                    <span
-                                                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[12px] font-medium ${
-                                                            isApproval
-                                                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                                : isWarning
-                                                                ? 'bg-red-50 text-red-700 border border-red-200'
-                                                                : isAuth
-                                                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                                                : 'bg-blue-50 text-blue-700 border border-blue-200'
-                                                        }`}
-                                                    >
-                                                        {log.action}
-                                                    </span>
-                                                </td>
-                                                <td className="px-4 py-3 text-[13px] font-normal text-slate-800 whitespace-nowrap">
-                                                    {log.userName}
-                                                </td>
-                                                <td className="px-4 py-3 text-[13px] font-normal text-slate-600 whitespace-nowrap">
-                                                    {log.userRole}
-                                                </td>
-                                                <td className="px-4 py-3 text-[13px] font-normal text-slate-600 truncate max-w-[150px]" title={log.department}>
-                                                    {log.department}
-                                                </td>
-                                                <td className="px-4 py-3 font-mono text-[13px] font-normal text-[#0066cc] whitespace-nowrap">
-                                                    {log.documentRef}
-                                                </td>
-                                                {showIp && (
-                                                    <td className="px-4 py-3 font-mono text-[13px] font-normal text-slate-400 whitespace-nowrap">
-                                                        {log.ipAddress}
-                                                    </td>
-                                                )}
-                                                <td className="px-4 py-3 text-[13px] font-normal text-slate-600 truncate max-w-[200px]" title={log.description || ''}>
-                                                    {log.description || '—'}
-                                                </td>
-                                                <td className="px-4 py-3 text-right whitespace-nowrap">
-                                                    <TableActionButtons
-                                                        onEdit={() => alert(`Reviewing activity log #${log.id}`)}
-                                                        editTitle="Edit Record"
-                                                        onDelete={() => {
-                                                            if (confirm(`Delete log record #${log.id}?`)) {
-                                                                alert('Audit trail logs are immutable and protected by compliance standards.');
-                                                            }
-                                                        }}
-                                                        deleteTitle="Delete Record"
-                                                    />
-                                                </td>
-                                            </tr>
-                                        );
-                                    })
-                                ) : (
-                                    <tr>
-                                        <td colSpan={showIp ? 9 : 8} className="py-8 text-center text-slate-400 text-[13px] font-normal">
-                                            No activity logs found matching your filters.
-                                        </td>
-                                    </tr>
-                                )}
-                            </tbody>
-                        </table>
-                    </div>
-
-                    <TablePagination
-                        currentPage={logPage}
-                        pageSize={logPageSize}
-                        totalItems={filteredLogs.length}
-                        onPageChange={setLogPage}
-                        onPageSizeChange={setLogPageSize}
-                        itemLabel="logs"
-                    />
-                </div>
-
                 {/* ── HIDDEN PRINTABLE CONTAINER FOR PDF REPORT EXPORT ───────── */}
                 <div className="hidden">
                     <div
@@ -967,37 +753,6 @@ export default function ReportsIndex({
                                             <td className="p-1.5 text-right font-semibold">
                                                 {dept.status}
                                             </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-
-                        {/* Recent Activity Sample */}
-                        <div className="mb-6">
-                            <h4 className="text-xs font-bold uppercase text-slate-700 tracking-wider mb-2 border-b pb-1">
-                                4. Recent Activity & Audit Trail (Sample)
-                            </h4>
-                            <table className="w-full text-left text-[9px] border border-slate-200">
-                                <thead className="bg-slate-100 font-medium text-slate-700 border-b">
-                                    <tr>
-                                        <th className="p-1">Timestamp</th>
-                                        <th className="p-1">Action</th>
-                                        <th className="p-1">User / Role</th>
-                                        <th className="p-1">Department</th>
-                                        <th className="p-1">Doc Ref</th>
-                                        {showIp && <th className="p-1">IP</th>}
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                    {activityLogs.slice(0, 8).map((log) => (
-                                        <tr key={log.id}>
-                                            <td className="p-1 font-mono">{log.timestamp}</td>
-                                            <td className="p-1 font-semibold">{log.action}</td>
-                                            <td className="p-1">{log.userName} ({log.userRole})</td>
-                                            <td className="p-1">{log.department}</td>
-                                            <td className="p-1 font-mono text-blue-700">{log.documentRef}</td>
-                                            {showIp && <td className="p-1 font-mono text-slate-500">{log.ipAddress}</td>}
                                         </tr>
                                     ))}
                                 </tbody>

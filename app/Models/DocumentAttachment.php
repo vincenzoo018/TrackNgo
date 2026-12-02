@@ -19,7 +19,11 @@ class DocumentAttachment extends Model
         'file_size',
         'file_type',
         'reason',
+        'kind',
     ];
+
+    /** The Word copy built from the pages saved with Area OCR (DigitalCopyService) */
+    public const KIND_DIGITAL_COPY = 'digital_copy';
 
     public function document()
     {
