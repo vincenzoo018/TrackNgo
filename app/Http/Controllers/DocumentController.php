@@ -78,6 +78,19 @@ class DocumentController extends Controller
         $digitalCopyAllowed = $canView && !$document->isRecordOnlyFor($user) && !$user->hasRole('CART');
         $document->setAttribute('digital_copy', $digitalCopyAllowed ? app(\App\Services\Document\DigitalCopyService::class)->present($document) : null);
         $document->setAttribute('can_save_digital_copy', $digitalCopyAllowed);
+        // Returned to its uploader: the files they uploaded and may edit in the system, and their private drafts
+        $edits = app(\App\Services\Document\DocumentEditService::class);
+        $document->setAttribute('edit_info', $canView ? [
+            'files'  => $edits->editableFiles($document, $user),
+            'drafts' => $edits->draftsFor($document, $user)->map(fn (\App\Models\DocumentFileDraft $draft) => [
+                'draft_id'      => $draft->id,
+                'target'        => $draft->attachment_id ? (string) $draft->attachment_id : 'main',
+                'file_name'     => basename($draft->file_path),
+                'operations'    => $draft->operations,
+                'changes'       => $draft->changes,
+                'updated_at'    => $draft->updated_at?->toIso8601String(),
+            ])->values()->all(),
+        ] : null);
         // Internal documents never pass through the clerk: the page shows where the paper original is kept, and
         // whoever has the document records it there
         $paper = $document->is_internal ? $document->physicalLocations()->with(['department', 'recorder'])->first() : null;
@@ -167,10 +180,13 @@ class DocumentController extends Controller
             ->where('document_id', $documentId)
             ->join('users', 'document_comments.user_id', '=', 'users.id')
             ->leftJoin('roles', 'users.role_id', '=', 'roles.role_id')
+            // Who marked an anchored comment Fixed
+            ->leftJoin('users as fixers', 'document_comments.fixed_by', '=', 'fixers.id')
             ->select(
                 'document_comments.*',
                 DB::raw("TRIM(CONCAT_WS(' ', users.first_name, users.middle_name, users.last_name)) as user_name"),
-                'roles.role_name as user_role'
+                'roles.role_name as user_role',
+                DB::raw("TRIM(CONCAT_WS(' ', fixers.first_name, fixers.middle_name, fixers.last_name)) as fixed_by_name")
             )
             ->orderBy('created_at', 'desc');
     }
@@ -370,12 +386,19 @@ class DocumentController extends Controller
     public function addComment(Request $request, $id)
     {
         $request->validate([
-            'comment'     => 'required|string|max:2000',
-            'quoted_text' => 'nullable|string|max:2000',
+            'comment'       => 'required|string|max:2000',
+            'quoted_text'   => 'nullable|string|max:2000',
+            // Anchored comments: the file (none: main document) and page the passage is on
+            'attachment_id' => 'nullable|integer|min:1',
+            'page_number'   => 'nullable|integer|min:1|max:100000',
         ]);
 
         $actor = $request->user() ?: auth()->user();
-        $this->documentService->addComment((int) $id, $request->comment, $actor, $request->ip(), $request->input('quoted_text'));
+        $this->documentService->addComment(
+            (int) $id, $request->comment, $actor, $request->ip(), $request->input('quoted_text'),
+            $request->filled('attachment_id') ? (int) $request->input('attachment_id') : null,
+            $request->filled('page_number') ? (int) $request->input('page_number') : null,
+        );
 
         return redirect()->back()->with('success', 'Note added successfully');
     }
@@ -385,6 +408,14 @@ class DocumentController extends Controller
         // mode=paper: a paper-only document is corrected on paper and resent along its route, with optional remarks
         if ($request->input('mode') === 'paper') {
             $request->validate(['note' => 'nullable|string|max:500']);
+        } elseif ($request->input('mode') === 'edits') {
+            // mode=edits: the files edited in the system (drafts) become their new versions, with the reason
+            $request->validate([
+                'note' => 'required|string|min:5|max:500',
+            ], [
+                'note.required' => 'Describe what you corrected.',
+                'note.min'      => 'Describe the correction in a few words.',
+            ]);
         } elseif ($request->input('mode') === 'version') {
             // mode=version: the corrected main file becomes a new version (earlier versions are kept), with a reason
             Gate::authorize('createRevision', Document::findOrFail($id));
@@ -411,7 +442,7 @@ class DocumentController extends Controller
 
         $actor = $request->user() ?: auth()->user();
         $document = $this->documentService->executeWorkflowAction((int) $id, 'resubmit', [
-            'files'     => in_array($request->input('mode'), ['version', 'paper'], true) ? [] : $request->file('files', []),
+            'files'     => in_array($request->input('mode'), ['version', 'paper', 'edits'], true) ? [] : $request->file('files', []),
             'note'      => $request->input('note'),
             'main_file' => $request->input('mode') === 'version' ? $request->file('main_file') : null,
             'ocr_text'  => $request->input('ocr_text'),

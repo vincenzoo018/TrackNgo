@@ -37,7 +37,8 @@ interface DocumentServiceInterface
     /**
      * Add a discussion comment to the document.
      */
-    public function addComment(int $documentId, string $comment, User $actor, ?string $ipAddress = null, ?string $quotedText = null);
+    /** Anchored comments ($quotedText) also keep the file ($attachmentId; null: main document) and page they are on */
+    public function addComment(int $documentId, string $comment, User $actor, ?string $ipAddress = null, ?string $quotedText = null, ?int $attachmentId = null, ?int $pageNumber = null);
 
     /**
      * Add an attachment to the document.

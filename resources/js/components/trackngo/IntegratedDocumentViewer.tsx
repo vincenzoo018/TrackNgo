@@ -22,6 +22,7 @@ import {
     FileX,
     PanelTop,
     PanelBottom,
+    Highlighter,
 } from 'lucide-react';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { AreaTextModal } from '@/components/trackngo/AreaTextModal';
@@ -110,7 +111,20 @@ export interface IntegratedDocumentViewerProps {
     onSaveDigitalCopy?: (pageNumber: number, text: string, mode: DigitalCopySaveMode) => Promise<DigitalCopySaveResult>;
     /** Pages already in the digital copy: saving one of them again asks Add below or Replace */
     digitalCopyPages?: number[];
+    /**
+     * Edited in the system: where this file differs from its version before. Highlighted here only, with a switch;
+     * the file itself stays clean, so a download or print shows no highlight.
+     */
+    changes?: FileChanges | null;
+    /** The page shown changed (a new anchored comment remembers it) */
+    onPageChange?: (page: number) => void;
+    /** Show a passage (an anchored comment): its page when known, then picked out like Find does */
+    findRequest?: { text: string; page: number | null; nonce: number } | null;
 }
+
+export type FileChanges =
+    | { kind: 'pdf' | 'image'; regions: { page: number; x: number; y: number; w: number; h: number }[] }
+    | { kind: 'docx'; paragraphs: { index: number; before: string; after: string }[] };
 
 /** Text compared without case or whitespace (PDF text layers split words and lines unpredictably) */
 const compact = (value: string) => value.toLowerCase().replace(/\s+/g, '');
@@ -366,7 +380,17 @@ export default function IntegratedDocumentViewer({
     highlights = [],
     onSaveDigitalCopy,
     digitalCopyPages = [],
+    changes = null,
+    onPageChange,
+    findRequest = null,
 }: IntegratedDocumentViewerProps) {
+    // Edited in the system: the changed places, highlighted (switchable); the file itself is never marked
+    const [showChanges, setShowChanges] = useState(true);
+    const changeRegions = changes && changes.kind !== 'docx' ? changes.regions ?? [] : [];
+    const changedParagraphs = changes?.kind === 'docx' ? changes.paragraphs ?? [] : [];
+    const changeCount = changeRegions.length + changedParagraphs.length;
+    // Word: the file is shown with paragraph markers so the changed paragraphs can be found
+    const docxMarked = changedParagraphs.length > 0;
     // Stable list for the effects below (the prop is a new array on every render)
     const highlightKey = highlights.join('\u0000');
     const highlightList = useMemo(() => (highlightKey ? highlightKey.split('\u0000') : []), [highlightKey]);
@@ -554,7 +578,14 @@ export default function IntegratedDocumentViewer({
                     throw new Error(res.status === 404 ? 'The file is missing from storage.' : `The file could not be downloaded (HTTP ${res.status}).`);
                 }
 
-                const blob = await res.blob();
+                let blob = await res.blob();
+
+                // Edited in the system: paragraph markers let the changed paragraphs be highlighted
+                if (docxMarked) {
+                    const { markedDocx } = await import('@/lib/docx-edit');
+                    blob = (await markedDocx(await blob.arrayBuffer())).blob;
+                }
+
                 const { renderAsync } = await import('docx-preview');
 
                 if (cancelled || !docxContainerRef.current) {
@@ -584,7 +615,37 @@ export default function IntegratedDocumentViewer({
         return () => {
             cancelled = true;
         };
-    }, [kind, url, isConfidential]);
+    }, [kind, url, isConfidential, docxMarked]);
+
+    // Word: the paragraphs changed in the system are highlighted (with what they said before, on hover)
+    const changedKey = changedParagraphs.map((p) => p.index).join(',');
+    useEffect(() => {
+        const container = docxContainerRef.current;
+
+        if (kind !== 'docx' || !container || !loadedCurrent) {
+            return;
+        }
+
+        container.querySelectorAll('.tng-changed').forEach((el) => {
+            el.classList.remove('tng-changed');
+            el.removeAttribute('title');
+        });
+
+        if (!showChanges) {
+            return;
+        }
+
+        changedParagraphs.forEach((change) => {
+            const paragraph = container.querySelector(`#tngp_${change.index}`)?.closest('p');
+
+            if (paragraph) {
+                paragraph.classList.add('tng-changed');
+                paragraph.setAttribute('title', `Changed. Before: ${change.before || '(empty)'}`);
+            }
+        });
+    // changedParagraphs is read through changedKey
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [kind, loadedCurrent, showChanges, changedKey]);
 
     // Render Page to Canvas
     const renderPage = useCallback(async () => {
@@ -700,6 +761,8 @@ export default function IntegratedDocumentViewer({
     // Each PDF page's text is read once per file (compared without case or spaces)
     const pageTextCacheRef = useRef<{ url: string | null; pages: Map<number, string> }>({ url: null, pages: new Map() });
     const docxMarksRef = useRef<HTMLElement[]>([]);
+    // A passage opened from a comment that knows its page: the search starts at the match on that page
+    const preferPageRef = useRef<number | null>(null);
     const searchTarget: 'pdf' | 'docx' | 'ocr' | null = viewMode === 'text' || kind === 'image'
         ? (hasOcrText ? 'ocr' : null)
         : kind === 'pdf' ? 'pdf' : kind === 'docx' ? 'docx' : null;
@@ -770,13 +833,18 @@ export default function IntegratedDocumentViewer({
                 return;
             }
 
+            // A comment that knows its page starts at the match on that page
+            const preferred = preferPageRef.current;
+            preferPageRef.current = null;
+            const first = preferred ? Math.max(0, hits.findIndex(h => h.page === preferred)) : 0;
+
             setSearchResult({ key, hits });
-            setSearchCurrent(0);
+            setSearchCurrent(first);
             setSearchJump(j => j + 1);
 
             // PDF: open the page of the first match (the person can still page through freely afterwards)
             if (searchTarget === 'pdf' && hits.length > 0) {
-                setPageNumber(hits[0].page);
+                setPageNumber(hits[first].page);
             }
 
             // A photo's matches are in its OCR text: show that view
@@ -829,6 +897,39 @@ export default function IntegratedDocumentViewer({
             setPageNumber(searchHits[next].page);
         }
     };
+    // "Show in the document" (an anchored comment): once this file is open, go to its page and find the passage
+    const pendingFindRef = useRef<typeof findRequest>(null);
+    useEffect(() => {
+        pendingFindRef.current = findRequest;
+    }, [findRequest]);
+    useEffect(() => {
+        const request = pendingFindRef.current;
+
+        if (!request || !loadedCurrent) {
+            return;
+        }
+
+        pendingFindRef.current = null;
+
+        if (request.page && isPdf && request.page <= numPages) {
+            preferPageRef.current = request.page;
+            setPageNumber(request.page);
+        }
+
+        if (request.text.trim()) {
+            setSearchOpen(true);
+            setSearchQuery(request.text.trim().slice(0, 120));
+        }
+    }, [findRequest?.nonce, loadedCurrent, url, isPdf, numPages]);
+
+    // The page shown (a new anchored comment remembers it)
+    useEffect(() => {
+        // 0: a Word file or photo has no page numbers here
+        onPageChange?.(isPdf ? pageNumber : 0);
+    // onPageChange is a state setter of the page
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pageNumber, isPdf]);
+
     const openSearch = () => {
         setSearchOpen(true);
         setTimeout(() => searchInputRef.current?.select(), 0);
@@ -1244,6 +1345,19 @@ export default function IntegratedDocumentViewer({
 
             {/* Right Actions: Find, Scan Text, Copy, Export, Open / Download, Dock */}
             <div className="flex flex-wrap items-center gap-2">
+                {changeCount > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => setShowChanges((v) => !v)}
+                        className={cn(toolButton, showChanges && 'border-amber-400 bg-amber-50 text-amber-800')}
+                        title="Highlight what was changed in this correction (downloads and prints are never highlighted)"
+                        aria-pressed={showChanges}
+                    >
+                        <Highlighter className="h-3.5 w-3.5" />
+                        <span>Changes ({changeCount})</span>
+                    </button>
+                )}
+
                 {canSearch && (
                     <button
                         type="button"
@@ -1478,6 +1592,14 @@ export default function IntegratedDocumentViewer({
                                 className="block w-full bg-white shadow-xl rounded-[4px] border border-slate-300"
                             />
                             {signatureBlocks.length > 0 && <SignatureStampLayer blocks={signatureBlocks} />}
+                            {showChanges && changeRegions.map((r, i) => (
+                                <div
+                                    key={`change-${i}`}
+                                    className="tng-change-box pointer-events-none absolute"
+                                    style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
+                                    title="Changed in the correction"
+                                />
+                            ))}
                         </div>
                     </div>
                 )}
@@ -1507,6 +1629,16 @@ export default function IntegratedDocumentViewer({
                         onMouseUp={handlePageTextSelection}
                     >
                         <canvas ref={canvasRef} className="block select-none" />
+
+                        {/* Edited in the system: what changed on this page (shown here only, never in the file) */}
+                        {showChanges && changeRegions.filter((r) => r.page === pageNumber).map((r, i) => (
+                            <div
+                                key={`change-${i}`}
+                                className="tng-change-box pointer-events-none absolute z-[5]"
+                                style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
+                                title="Changed in the correction"
+                            />
+                        ))}
 
                         {/* Invisible, selectable text of the page: drag over it to highlight what to copy or comment on */}
                         <div
@@ -1687,6 +1819,9 @@ export default function IntegratedDocumentViewer({
 
                 /* Passages someone commented on */
                 .tng-text-layer span.tng-saved-highlight { background: rgba(250, 204, 21, 0.38); border-radius: 2px; }
+                /* Edited in the system: the changed places (on screen only) */
+                .tng-change-box { background: rgba(34, 197, 94, 0.16); outline: 2px solid rgba(22, 163, 74, 0.75); border-radius: 2px; }
+                .tng-docx p.tng-changed { background: rgba(34, 197, 94, 0.16); box-shadow: -4px 0 0 rgba(22, 163, 74, 0.8); }
                 mark.tng-saved-mark { background: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px; padding: 0 1px; }
 
                 /* Find in document: every match, and the current one */

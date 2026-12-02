@@ -22,11 +22,26 @@ class DocumentAttachment extends Model
         'kind',
         'signed_file_path',
         'signed_copy_signatures',
+        // Edited in the system: the earlier version it replaced, its version, when it was replaced, what changed
+        'previous_attachment_id',
+        'version_number',
+        'superseded_at',
+        'changes',
     ];
 
     protected $casts = [
         'signed_copy_signatures' => 'integer',
+        'previous_attachment_id' => 'integer',
+        'version_number'         => 'integer',
+        'superseded_at'          => 'datetime',
+        'changes'                => 'array',
     ];
+
+    /** Replaced by an edited version (kept as its earlier version, no longer in the document's file list) */
+    public function isSuperseded(): bool
+    {
+        return $this->superseded_at !== null;
+    }
 
     /** The Word copy built from the pages saved with Area OCR (DigitalCopyService) */
     public const KIND_DIGITAL_COPY = 'digital_copy';
@@ -38,6 +53,7 @@ class DocumentAttachment extends Model
     public function isStampable(): bool
     {
         return $this->kind === null
+            && !$this->isSuperseded()
             && in_array(strtolower(pathinfo((string) $this->file_path, PATHINFO_EXTENSION)), self::STAMPABLE_EXTENSIONS, true);
     }
 

@@ -44,12 +44,45 @@ class DocumentRevisionService
         $path = $file->store('documents', Document::FILE_DISK);
 
         try {
-            $revision = DB::transaction(fn () => $this->record($document, $file, $path, trim($reason), $actor, $ipAddress, $ocrText));
+            $revision = DB::transaction(fn () => $this->record($document, $this->fileDetails($file, $path), trim($reason), $actor, $ipAddress, $ocrText));
         } catch (\Throwable $e) {
             Storage::disk(Document::FILE_DISK)->delete($path);
             throw $e;
         }
 
+        return $this->afterCreate($document, $revision);
+    }
+
+    /**
+     * The main document edited in the system (DocumentEditService): the edited file (already stored, e.g. a draft)
+     * is copied in as the next version, keeping the original file's name, with what changed for the highlights.
+     */
+    public function createFromStoredFile(Document $document, string $sourcePath, string $fileName, array $changes, string $reason, User $actor, ?string $ipAddress = null, ?string $ocrText = null): DocumentRevision
+    {
+        $disk = Storage::disk(Document::FILE_DISK);
+        $extension = strtolower(pathinfo($sourcePath, PATHINFO_EXTENSION)) ?: 'pdf';
+        $path = 'documents/' . \Illuminate\Support\Str::random(40) . '.' . $extension;
+        $disk->copy($sourcePath, $path);
+
+        try {
+            $revision = DB::transaction(fn () => $this->record($document, [
+                'file_path' => $path,
+                'file_name' => mb_substr($fileName, 0, 200),
+                'file_size' => $disk->size($path) ?: null,
+                'mime_type' => mb_substr((string) $disk->mimeType($path), 0, 100) ?: null,
+                'file_hash' => hash_file('sha256', $disk->path($path)) ?: null,
+                'changes'   => $changes,
+            ], trim($reason), $actor, $ipAddress, $ocrText));
+        } catch (\Throwable $e) {
+            $disk->delete($path);
+            throw $e;
+        }
+
+        return $this->afterCreate($document, $revision);
+    }
+
+    private function afterCreate(Document $document, DocumentRevision $revision): DocumentRevision
+    {
         $document->refresh();
         if ($document->route_based) {
             // Signers who have to sign again appear on the progress bar again
@@ -59,8 +92,10 @@ class DocumentRevisionService
         return $revision;
     }
 
-    private function record(Document $document, UploadedFile $file, string $path, string $reason, User $actor, ?string $ipAddress, ?string $ocrText): DocumentRevision
+    /** @param  array  $details  file_path, file_name, file_size, mime_type, file_hash (and changes, when edited in the system) */
+    private function record(Document $document, array $details, string $reason, User $actor, ?string $ipAddress, ?string $ocrText): DocumentRevision
     {
+        $path = $details['file_path'];
         $locked = Document::whereKey($document->document_id)->lockForUpdate()->firstOrFail();
         $previous = $this->ensureOriginal($locked);
         $number = $previous->version_number + 1;
@@ -86,7 +121,7 @@ class DocumentRevisionService
             'document_id'     => $locked->document_id,
             'version_number'  => $number,
             'revision_reason' => $reason,
-        ] + $this->fileDetails($file, $path) + $this->creator($actor));
+        ] + $details + $this->creator($actor));
 
         $ocrText = $ocrText !== null && trim($ocrText) !== '' ? trim($ocrText) : null;
         $locked->update([
@@ -101,7 +136,7 @@ class DocumentRevisionService
         $this->auditTrailService->logDocumentAction(
             document: $locked,
             action: 'Revision Created',
-            description: "Version {$number} uploaded by {$actor->name} ({$revision->file_name}). Reason: {$reason}"
+            description: "Version {$number} " . (isset($details['changes']) ? 'edited in the system' : 'uploaded') . " by {$actor->name} ({$revision->file_name}). Reason: {$reason}"
                 . ($signers->isNotEmpty()
                     ? " The {$signers->count()} signature(s) on Version {$previous->version_number} stay with that version; the signatories sign Version {$number} again."
                     : '')
@@ -170,6 +205,8 @@ class DocumentRevisionService
                 'signed_file_path'       => $revision->signed_file_path,
                 'signed_copy_signatures' => $revision->signed_copy_signatures,
                 'signed_by'              => $revision->signatures->map(fn ($s) => $s->signer?->name)->filter()->unique()->values()->all(),
+                // Edited in the system: where it differs from the version before (highlighted in the viewer)
+                'changes'                => $revision->changes,
             ])->values()->all(),
         ];
     }

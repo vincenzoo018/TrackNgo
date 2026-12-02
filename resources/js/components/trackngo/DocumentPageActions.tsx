@@ -1,9 +1,12 @@
 import type { ReactNode } from 'react';
 import { ConfirmActionModal } from '@/components/trackngo/ConfirmActionModal';
 import { DocumentDetailView, actionButton } from '@/components/trackngo/DocumentDetailView';
+import { DocumentEditor, reloadEditInfo } from '@/components/trackngo/DocumentEditor';
+import type { AnchoredComment } from '@/components/trackngo/DocumentEditor';
 import { ForwardModal } from '@/components/trackngo/ForwardModal';
 import { HolderStatusCard } from '@/components/trackngo/HolderStatusCard';
 import { PaperRouteActions } from '@/components/trackngo/PaperRouteActions';
+import { ResubmitEditsModal } from '@/components/trackngo/ResubmitEditsModal';
 import { ReturnModal } from '@/components/trackngo/ReturnModal';
 import { SignFilesModal } from '@/components/trackngo/SignFilesModal';
 import { SuccessModal } from '@/components/trackngo/SuccessModal';
@@ -42,8 +45,22 @@ export function ReturnedActions({ page, isHolder, rerouteLabel }: { page: Docume
         );
     }
 
+    // Only the files they uploaded can be edited in the system; edits are drafts until resubmitted
+    const editable: any[] = doc.edit_info?.files ?? [];
+    const drafts: any[] = doc.edit_info?.drafts ?? [];
+
     return (
         <>
+            {drafts.length > 0 && (
+                <button type="button" onClick={() => page.setResubmitEditsOpen(true)} className={actionButton.primary}>
+                    Resubmit Corrections ({drafts.length} edited)
+                </button>
+            )}
+            {editable.length > 0 && (
+                <button type="button" onClick={() => page.setEditorOpen(true)} className={drafts.length > 0 ? actionButton.secondary : actionButton.primary}>
+                    {drafts.length > 0 ? 'Continue Editing' : 'Edit Document'}
+                </button>
+            )}
             <button type="button" onClick={() => page.setCorrectionModalOpen(true)} className={actionButton.danger}>
                 Upload Correction
             </button>
@@ -193,6 +210,13 @@ export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, o
     const signFiles = signableFiles(page.attachments);
     // The main file's own name (the current version), shown first and locked in the Sign & Approve choice
     const mainFileName: string = doc.revision_info?.versions?.find((v: any) => v.is_current)?.file_name || doc.title || doc.reference_number;
+    // Editing in the system: the reviewers' anchored comments guide it
+    const anchoredComments: AnchoredComment[] = (page.comments || [])
+        .filter((c: any) => c.is_anchored && c.quoted_text)
+        .map((c: any) => ({ ...c, id: Number(c.id), user_id: Number(c.user_id), attachment_id: c.attachment_id ? Number(c.attachment_id) : null, page_number: c.page_number ? Number(c.page_number) : null, fixed_by: c.fixed_by ? Number(c.fixed_by) : null }));
+    const editedFileName = (target: string) => target === 'main'
+        ? `Main document: ${mainFileName}`
+        : page.attachments.find((a: any) => String(a.attachment_id) === target)?.file_name ?? 'Supporting file';
 
     return (
         <>
@@ -253,6 +277,29 @@ export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, o
                     isLoading={page.isActionLoading}
                 />
             )}
+
+            {(doc.edit_info?.files?.length ?? 0) > 0 && (
+                <DocumentEditor
+                    isOpen={page.editorOpen}
+                    onClose={() => page.setEditorOpen(false)}
+                    doc={doc}
+                    files={doc.edit_info.files}
+                    drafts={doc.edit_info.drafts ?? []}
+                    attachments={page.attachments}
+                    comments={anchoredComments}
+                    currentUserId={Number(page.auth?.user?.id)}
+                    isUploader={Boolean(doc.return_to?.is_you)}
+                    onChanged={reloadEditInfo}
+                />
+            )}
+
+            <ResubmitEditsModal
+                open={page.resubmitEditsOpen}
+                onClose={() => page.setResubmitEditsOpen(false)}
+                doc={doc}
+                fileNames={(doc.edit_info?.drafts ?? []).map((d: any) => editedFileName(d.target))}
+                onSent={(message) => page.setSuccessState({ isOpen: true, title: 'Resubmitted', message })}
+            />
 
             <SuccessModal
                 isOpen={successState.isOpen}

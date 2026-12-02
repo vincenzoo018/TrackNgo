@@ -271,17 +271,29 @@ class SignatureService implements SignatureServiceInterface
     public function presentAttachments(Document $document, $attachments)
     {
         $current = $this->currentSignatureIds($document);
+        // An edited supporting file counts as chosen before when any earlier version of it was
+        $previous = DocumentAttachment::where('document_id', $document->document_id)->pluck('previous_attachment_id', 'attachment_id')->all();
         $signedBefore = DB::table('document_attachment_signatures')
-            ->whereIn('attachment_id', $attachments->pluck('attachment_id'))
+            ->whereIn('attachment_id', array_keys($previous))
             ->distinct()
             ->pluck('attachment_id')
             ->map(fn ($id) => (int) $id)
             ->all();
+        $chosenBefore = function (int $id) use ($previous, $signedBefore): bool {
+            for ($guard = 0; $id && $guard < 50; $guard++) {
+                if (in_array($id, $signedBefore, true)) {
+                    return true;
+                }
+                $id = (int) ($previous[$id] ?? 0);
+            }
 
-        return $attachments->each(function (DocumentAttachment $attachment) use ($current, $signedBefore) {
+            return false;
+        };
+
+        return $attachments->each(function (DocumentAttachment $attachment) use ($current, $chosenBefore) {
             $attachment->setAttribute('stampable', $attachment->isStampable());
             $attachment->setAttribute('signature_ids', $current[$attachment->attachment_id] ?? []);
-            $attachment->setAttribute('signed_before', in_array((int) $attachment->attachment_id, $signedBefore, true));
+            $attachment->setAttribute('signed_before', $chosenBefore((int) $attachment->attachment_id));
         });
     }
 
