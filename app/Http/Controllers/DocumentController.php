@@ -119,8 +119,12 @@ class DocumentController extends Controller
                 ->select('users.*', 'roles.role_name', 'departments.department_name')
                 ->get(),
             'dbComments'    => $canView ? $this->commentsQuery($id)->get() : [],
+            // Each supporting file also says whether it can be signed, who signed it and its stamped copy
             'dbAttachments' => $canView
-                ? \App\Models\DocumentAttachment::with(['user.role'])->where('document_id', $id)->orderBy('created_at', 'asc')->get()
+                ? app(\App\Contracts\SignatureServiceInterface::class)->presentAttachments(
+                    $document,
+                    \App\Models\DocumentAttachment::with(['user.role'])->where('document_id', $id)->orderBy('created_at', 'asc')->get(),
+                )
                 : [],
         ]);
     }
@@ -219,8 +223,13 @@ class DocumentController extends Controller
     /** Route-based documents: approve (and sign, when this stop signs) and send it to the next person on the route. */
     public function approveOnRoute(Request $request, $id)
     {
-        // Remarks typed with Forward / Complete on a paper-only document travel on the routing slip
-        $request->validate(['remarks' => 'nullable|string|max:500']);
+        $request->validate([
+            // Remarks typed with Forward / Complete on a paper-only document travel on the routing slip
+            'remarks'             => 'nullable|string|max:500',
+            // "Sign & Approve": the supporting files the signer chose to sign as well (the main document always is)
+            'stamp_attachments'   => 'nullable|array|max:20',
+            'stamp_attachments.*' => 'integer|min:1',
+        ]);
         $actor = $request->user() ?: auth()->user();
         $document = $this->documentService->executeWorkflowAction((int) $id, 'approveRoute', $request->all(), $actor, $request->ip());
 
@@ -461,18 +470,20 @@ class DocumentController extends Controller
         }
 
         // An earlier version of the main file (revision_id; with variant=signed, the copy signed on that version),
-        // the signed copy, a correction / supporting file attached to the document, or the main document file
+        // the signed copy, a correction / supporting file attached to the document (attachment_id; with
+        // variant=signed, its copy with the signatures chosen for it stamped), or the main document file
         $signedCopy = $request->input('variant') === 'signed';
         $revision = $request->filled('revision_id')
             ? DocumentRevision::where('document_id', $document->document_id)->findOrFail($request->input('revision_id'))
             : null;
-        $attachment = !$signedCopy && !$revision && $request->filled('attachment_id')
+        $attachment = !$revision && $request->filled('attachment_id')
             ? \App\Models\DocumentAttachment::where('document_id', $document->document_id)->findOrFail($request->input('attachment_id'))
             : null;
         $storedPath = match (true) {
-            $revision !== null => $signedCopy ? $revision->signed_file_path : $revision->file_path,
-            $signedCopy        => $document->signed_file_path,
-            default            => $attachment?->file_path ?? $document->attachment_path,
+            $revision !== null   => $signedCopy ? $revision->signed_file_path : $revision->file_path,
+            $attachment !== null => $signedCopy ? $attachment->signed_file_path : $attachment->file_path,
+            $signedCopy          => $document->signed_file_path,
+            default              => $document->attachment_path,
         };
 
         if (!$storedPath || !Storage::disk(Document::FILE_DISK)->exists($storedPath)) {
@@ -484,8 +495,8 @@ class DocumentController extends Controller
         $printing = $request->input('purpose') === 'print';
         $what = match (true) {
             $revision !== null   => $signedCopy ? "Signed copy of Version {$revision->version_number}" : "Version {$revision->version_number} ({$revision->file_name})",
+            $attachment !== null => ($signedCopy ? 'Signed copy of the attached file ' : 'Attached file ') . $attachment->file_name,
             $signedCopy          => 'Final signed copy',
-            $attachment !== null => "Attached file {$attachment->file_name}",
             $currentVersion > 1  => "Document (Version {$currentVersion})",
             default              => 'Original document',
         };
@@ -502,8 +513,9 @@ class DocumentController extends Controller
         $extension = pathinfo($storedPath, PATHINFO_EXTENSION) ?: 'pdf';
         $downloadName = match (true) {
             $revision !== null   => ($signedCopy ? 'Signed_' : 'Document_') . "{$reference}_v{$revision->version_number}.{$extension}",
+            // A signed photo became a PDF: the download keeps the file's name with the copy's own extension
+            $attachment !== null => $signedCopy ? 'Signed_' . pathinfo($attachment->file_name, PATHINFO_FILENAME) . ".{$extension}" : $attachment->file_name,
             $signedCopy          => "Signed_{$reference}.{$extension}",
-            $attachment !== null => $attachment->file_name,
             default              => "Document_{$reference}.{$extension}",
         };
 

@@ -5,9 +5,16 @@ import { ForwardModal } from '@/components/trackngo/ForwardModal';
 import { HolderStatusCard } from '@/components/trackngo/HolderStatusCard';
 import { PaperRouteActions } from '@/components/trackngo/PaperRouteActions';
 import { ReturnModal } from '@/components/trackngo/ReturnModal';
+import { SignFilesModal } from '@/components/trackngo/SignFilesModal';
 import { SuccessModal } from '@/components/trackngo/SuccessModal';
 import type { DocumentPage } from '@/hooks/use-document-page';
 import { describeHolder } from '@/lib/document-holder';
+import type { SignableAttachment } from '@/lib/signed-pdf';
+
+/** The supporting files a signer may choose to sign (PDF, Word, photos; never the digital copy) */
+export function signableFiles(attachments: any[] = []): SignableAttachment[] {
+    return attachments.filter((a) => a?.stampable && a.file_path);
+}
 
 export function ReturnButton({ page }: { page: DocumentPage }) {
     return (
@@ -130,18 +137,27 @@ export function RouteActions({ page, isHolder }: { page: DocumentPage; isHolder:
         : info.ends_with === 'release'
             ? 'Document approved and sent to Receiving for release.'
             : 'Document approved and completed. It has been returned to the sender.';
+    // A signer with supporting files chooses which of them get the signature too (SignFilesModal)
+    const choosesFiles = Boolean(info.holder_signs) && signableFiles(page.attachments).length > 0;
+    const then = destination ? `It then goes to ${destination}.` : 'This completes the document and returns it to the sender.';
 
     return (
         <>
             <button
-                onClick={() => page.requestRouteAction(
-                    'route:approve',
-                    verb,
-                    `${info.holder_signs ? 'Your registered signature will be stamped on the document. ' : ''}`
-                        + (destination ? `It then goes to ${destination}.` : 'This completes the document and returns it to the sender.'),
-                    info.holder_signs ? 'Sign & Approve' : 'Approve',
-                    success,
-                )}
+                onClick={() => {
+                    if (choosesFiles) {
+                        // Starts with the files earlier signers chose
+                        page.setStampAttachments(signableFiles(page.attachments).filter((f) => f.signed_before).map((f) => f.attachment_id));
+                    }
+
+                    page.requestRouteAction(
+                        'route:approve',
+                        verb,
+                        choosesFiles || !info.holder_signs ? then : `Your registered signature will be stamped on the document. ${then}`,
+                        info.holder_signs ? 'Sign & Approve' : 'Approve',
+                        success,
+                    );
+                }}
                 className={actionButton.primary}
             >
                 {label}
@@ -174,6 +190,9 @@ type DocumentPageViewProps = {
 /** A role's document detail view with its Forward, Return, confirm and success dialogs. */
 export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, onEndorse, onReturn, onConfirm }: DocumentPageViewProps) {
     const { doc, confirmState, successState } = page;
+    const signFiles = signableFiles(page.attachments);
+    // The main file's own name (the current version), shown first and locked in the Sign & Approve choice
+    const mainFileName: string = doc.revision_info?.versions?.find((v: any) => v.is_current)?.file_name || doc.title || doc.reference_number;
 
     return (
         <>
@@ -208,16 +227,32 @@ export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, o
                 returnTo={doc.return_to}
             />
 
-            <ConfirmActionModal
-                isOpen={confirmState.isOpen}
-                onClose={page.closeConfirm}
-                onConfirm={onConfirm}
-                title={confirmState.title}
-                message={confirmState.message}
-                confirmText={confirmState.btnText}
-                identifier={doc.reference_number}
-                isLoading={page.isActionLoading}
-            />
+            {confirmState.action === 'route:approve' && doc.route_info?.holder_signs && signFiles.length > 0 ? (
+                <SignFilesModal
+                    isOpen={confirmState.isOpen}
+                    onClose={page.closeConfirm}
+                    onConfirm={onConfirm}
+                    identifier={doc.reference_number}
+                    mainLabel={mainFileName}
+                    files={signFiles}
+                    selected={page.stampAttachments}
+                    onChange={page.setStampAttachments}
+                    message={confirmState.message}
+                    confirmText={confirmState.btnText}
+                    isLoading={page.isActionLoading}
+                />
+            ) : (
+                <ConfirmActionModal
+                    isOpen={confirmState.isOpen}
+                    onClose={page.closeConfirm}
+                    onConfirm={onConfirm}
+                    title={confirmState.title}
+                    message={confirmState.message}
+                    confirmText={confirmState.btnText}
+                    identifier={doc.reference_number}
+                    isLoading={page.isActionLoading}
+                />
+            )}
 
             <SuccessModal
                 isOpen={successState.isOpen}

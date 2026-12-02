@@ -65,7 +65,8 @@ export function ExportPasswordModal({ isOpen, onClose, documentId, attachmentId,
                     pin,
                     ...(variant ? { variant } : {}),
                     ...(printing ? { purpose: 'print' } : {}),
-                    ...(revisionId ? { revision_id: revisionId } : !variant && attachmentId ? { attachment_id: attachmentId } : {}),
+                    // A supporting file, or with variant 'signed' its copy with the signatures chosen for it stamped
+                    ...(revisionId ? { revision_id: revisionId } : attachmentId ? { attachment_id: attachmentId } : {}),
                 }),
             });
 

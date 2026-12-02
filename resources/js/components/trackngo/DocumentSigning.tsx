@@ -48,6 +48,12 @@ type SignatoriesPanelProps = {
     generateError: string | null;
     onGenerate: () => void;
     onViewSignedCopy: () => void;
+    /** The document's supporting files (with the signatures chosen for each) */
+    attachments?: any[];
+    /** Supporting files whose signed copy still misses signatures */
+    filesPending?: number;
+    /** Opens a file in the viewer by its key (attsigned-ID: a supporting file's signed copy) */
+    onViewFile?: (key: string) => void;
 };
 
 /**
@@ -61,8 +67,13 @@ export function SignatoriesPanel({
     generateError,
     onViewSignedCopy,
     onGenerate,
+    attachments = [],
+    filesPending = 0,
+    onViewFile,
 }: SignatoriesPanelProps) {
     const summary = summarizeSignatures(doc);
+    // The supporting files each signature was also stamped on
+    const filesSignedWith = (signatureId: unknown) => attachments.filter((a) => (a.signature_ids ?? []).map(Number).includes(Number(signatureId)));
 
     if (!summary.required) {
         return (
@@ -75,7 +86,7 @@ export function SignatoriesPanel({
     const holderId = String(doc.current_holder_id ?? '');
     // The stamped copy is rebuilt after every signature; it is up to date when it carries all given so far
     const copyCount = Number(doc.signed_copy_signatures || 0);
-    const copyUpToDate = Boolean(doc.signed_file_path) && copyCount >= summary.signed;
+    const copyUpToDate = Boolean(doc.signed_file_path) && copyCount >= summary.signed && filesPending === 0;
     const whereStamped = /\.docx$/i.test(String(doc.attachment_path || ''))
         ? 'The signatures are in a "Signatures" table at the end of the Word document.'
         : 'The signatures are stamped at the bottom of the last page.';
@@ -116,10 +127,31 @@ export function SignatoriesPanel({
                                         .join(' · ')}
                                 </p>
                                 {signed ? (
-                                    <p className="mt-0.5 text-[12px] font-medium text-emerald-700">
-                                        Signature stamped{' '}
-                                        {formatSigned(s.signed_at)}
-                                    </p>
+                                    <>
+                                        <p className="mt-0.5 text-[12px] font-medium text-emerald-700">
+                                            Signature stamped{' '}
+                                            {formatSigned(s.signed_at)}
+                                        </p>
+                                        {filesSignedWith(s.signature_id ?? s.signature?.signature_id).length > 0 && (
+                                            <p className="mt-0.5 text-[12px] text-slate-500">
+                                                Also signed:{' '}
+                                                {filesSignedWith(s.signature_id ?? s.signature?.signature_id).map((a, i) => (
+                                                    <span key={a.attachment_id}>
+                                                        {i > 0 && ', '}
+                                                        {onViewFile ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => onViewFile(a.signed_file_path ? `attsigned-${a.attachment_id}` : `att-${a.attachment_id}`)}
+                                                                className="inline break-all text-left font-medium text-[#0066cc] hover:underline"
+                                                            >
+                                                                {a.file_name}
+                                                            </button>
+                                                        ) : a.file_name}
+                                                    </span>
+                                                ))}
+                                            </p>
+                                        )}
+                                    </>
                                 ) : (
                                     <p className="mt-0.5 flex items-center gap-1 text-[12px] font-medium text-amber-700">
                                         <Clock className="h-3 w-3" />

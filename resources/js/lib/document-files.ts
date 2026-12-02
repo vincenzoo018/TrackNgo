@@ -3,7 +3,7 @@
  * open the document (never from /storage/...). The address ends with the stored file name, so the viewer can tell
  * a PDF from a Word file or an image.
  */
-export type DocumentFileKind = 'main' | 'signed' | 'attachment' | 'revision' | 'revision-signed';
+export type DocumentFileKind = 'main' | 'signed' | 'attachment' | 'attachment-signed' | 'revision' | 'revision-signed';
 
 function baseName(path: string): string {
     return encodeURIComponent(String(path).split('/').pop() || 'file');

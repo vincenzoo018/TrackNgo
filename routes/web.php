@@ -58,6 +58,9 @@ Route::middleware(['auth', 'active'])->group(function () {
         // Digital signatures are stamped automatically when each signatory forwards / approves; once all have
         // signed, the copy with every signature stamped on it is attached to the document
         Route::post('/documents/{id}/signed-copy', [\App\Http\Controllers\SignatureController::class, 'storeSignedCopy'])->name('documents.signedCopy');
+        // ...and on each supporting file a signer chose to sign on "Sign & Approve"
+        Route::post('/documents/{id}/attachments/{attachmentId}/signed-copy', [\App\Http\Controllers\SignatureController::class, 'storeAttachmentSignedCopy'])
+            ->whereNumber(['id', 'attachmentId'])->name('documents.attachments.signedCopy');
         // Text read from the document file by OCR in the browser (upload, or "Scan Text" in the viewer)
         Route::post('/documents/{id}/ocr-text', [\App\Http\Controllers\DocumentController::class, 'saveOcrText'])->name('documents.ocrText');
         // Area OCR → "Save to document": the checked text of a page goes into the document's digital copy (Word)
@@ -89,7 +92,7 @@ Route::middleware(['auth', 'active'])->group(function () {
     Route::get('/documents/{id}/files/{kind}/{name}', [\App\Http\Controllers\DocumentFileController::class, 'show'])
         ->whereNumber('id')->whereIn('kind', ['main', 'signed'])->name('documents.files');
     Route::get('/documents/{id}/files/{kind}/{fileId}/{name}', [\App\Http\Controllers\DocumentFileController::class, 'item'])
-        ->whereNumber('id')->whereNumber('fileId')->whereIn('kind', ['attachment', 'revision', 'revision-signed'])->name('documents.files.item');
+        ->whereNumber('id')->whereNumber('fileId')->whereIn('kind', ['attachment', 'attachment-signed', 'revision', 'revision-signed'])->name('documents.files.item');
 
     // Written notice of the extension (printable / PDF), for the people handling the document
     Route::get('/documents/{id}/extension-notice', [\App\Http\Controllers\DocumentComplianceController::class, 'notice'])->whereNumber('id')->name('documents.extensionNotice');
