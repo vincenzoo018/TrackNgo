@@ -25,12 +25,15 @@ class DocumentRevision extends Model
         'created_by_name',
         'signed_file_path',
         'signed_copy_signatures',
+        'changes',
     ];
 
     protected $casts = [
         'version_number'         => 'integer',
         'file_size'              => 'integer',
         'signed_copy_signatures' => 'integer',
+        // Edited in the system: where it differs from the version before (highlighted in the viewer)
+        'changes'                => 'array',
     ];
 
     public function document()

@@ -20,6 +20,7 @@ use Symfony\Component\HttpFoundation\Response;
  *   /documents/{id}/files/attachment-signed/{fileId}/{name} supporting file with the signatures chosen for it stamped
  *   /documents/{id}/files/revision/{fileId}/{name}      earlier version of the main file
  *   /documents/{id}/files/revision-signed/{fileId}/{name} signed copy of an earlier version
+ *   /documents/{id}/files/draft/{draftId}/{name}         a file edited in the system, not resubmitted (its author only)
  */
 class DocumentFileController extends Controller
 {
@@ -47,12 +48,27 @@ class DocumentFileController extends Controller
             'attachment-signed' => DocumentAttachment::where('document_id', $id)->findOrFail($fileId)->signed_file_path,
             'revision'        => DocumentRevision::where('document_id', $id)->findOrFail($fileId)->file_path,
             'revision-signed' => DocumentRevision::where('document_id', $id)->findOrFail($fileId)->signed_file_path,
+            // A file edited in the system and not resubmitted yet: only the person editing it opens it
+            'draft'           => $this->ownDraft($request, $id, (int) $fileId)->file_path,
             default           => null,
         };
 
         $disk = Storage::disk(Document::FILE_DISK);
         abort_if(!$path || !$disk->exists($path), 404, 'The file is missing from storage.');
 
+        return $this->respond($disk, $path);
+    }
+
+    private function ownDraft(Request $request, int $id, int $draftId): \App\Models\DocumentFileDraft
+    {
+        $draft = \App\Models\DocumentFileDraft::where('document_id', $id)->findOrFail($draftId);
+        abort_unless((int) $draft->user_id === (int) $request->user()->id, 403, 'Only the person editing this file can open the draft.');
+
+        return $draft;
+    }
+
+    private function respond($disk, string $path): Response
+    {
         return $disk->response($path, basename($path), [
             // Never kept by shared caches or proxies
             'Cache-Control'          => 'private, no-store',

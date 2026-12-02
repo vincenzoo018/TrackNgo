@@ -7,6 +7,7 @@ import { DigitalCopyCard } from '@/components/trackngo/DigitalCopyCard';
 import DiscussionAuditTimeline from '@/components/trackngo/DiscussionAuditTimeline';
 import { ComplianceActions, DocumentCompliancePanel } from '@/components/trackngo/DocumentCompliancePanel';
 import { DocumentCorrectionModal, findReturner } from '@/components/trackngo/DocumentCorrectionModal';
+import { currentAttachmentId } from '@/components/trackngo/DocumentEditor';
 import { DocumentMetadataModal } from '@/components/trackngo/DocumentMetadataModal';
 import { DocumentRevisionModal } from '@/components/trackngo/DocumentRevisionModal';
 import { SignatoriesPanel, summarizeSignatures } from '@/components/trackngo/DocumentSigning';
@@ -183,7 +184,8 @@ export function DocumentDetailView({
             attachmentId: null,
         }] : []),
         ...attachments
-            .filter((a: any) => a.file_path)
+            // An edited supporting file replaces its earlier version in the list (that one is listed further down)
+            .filter((a: any) => a.file_path && !a.superseded_at)
             .flatMap((a: any) => [
                 // A supporting file signers chose to sign: its stamped copy first, then the untouched original
                 ...(a.signed_file_path && (a.signature_ids?.length ?? 0) > 0 ? [{
@@ -195,7 +197,9 @@ export function DocumentDetailView({
                 }] : []),
                 {
                     key: `att-${a.attachment_id}`,
-                    label: a.kind === 'digital_copy' ? 'Digital Copy (Word)' : a.file_name,
+                    label: a.kind === 'digital_copy'
+                        ? 'Digital Copy (Word)'
+                        : Number(a.version_number) > 1 ? `${a.file_name} (Version ${a.version_number})` : a.file_name,
                     url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!,
                     attachmentId: a.attachment_id as number,
                 },
@@ -211,8 +215,54 @@ export function DocumentDetailView({
                 signedCopy: true,
             }] : []),
         ]),
+        // Earlier versions of edited supporting files
+        ...attachments
+            .filter((a: any) => a.file_path && a.superseded_at)
+            .map((a: any) => ({
+                key: `att-${a.attachment_id}`,
+                label: `${a.file_name} — Version ${a.version_number || 1} (earlier)`,
+                url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!,
+                attachmentId: a.attachment_id as number,
+            })),
     ];
     const activeFile = files.find(f => f.key === selectedFileKey) ?? files[0] ?? null;
+
+    // A supporting file and its earlier versions (an edited file replaces the one before it)
+    const attachmentChain = (attachmentId: number): number[] => {
+        const ids: number[] = [];
+
+        for (let id: number | null = attachmentId; id && ids.length < 50; id = Number(attachments.find((a: any) => Number(a.attachment_id) === id)?.previous_attachment_id) || null) {
+            ids.push(id);
+        }
+
+        return ids;
+    };
+    // The anchored comments about the shown file (older comments without a file are about the main document)
+    const activeFileComments = comments.filter((c: any) => c.quoted_text && (activeFile?.attachmentId
+        ? c.attachment_id && attachmentChain(activeFile.attachmentId).includes(Number(c.attachment_id))
+        : !c.attachment_id));
+    // Edited in the system: where the shown file differs from its version before
+    const activeAttachment = activeFile?.attachmentId ? attachments.find((a: any) => Number(a.attachment_id) === activeFile.attachmentId) : null;
+    const activeChanges = !activeFile ? null
+        : activeFile.revisionId
+            ? (revisionInfo?.versions || []).find((v: any) => v.revision_id === activeFile.revisionId)?.changes ?? null
+            : activeAttachment
+                ? activeAttachment.changes ?? null
+                : (revisionInfo?.versions || []).find((v: any) => v.is_current)?.changes ?? null;
+    // The page shown in the viewer (a new anchored comment remembers it), and "show this comment in the file"
+    const [viewerPage, setViewerPage] = useState(1);
+    const [findRequest, setFindRequest] = useState<{ text: string; page: number | null; nonce: number } | null>(null);
+    const openComment = (c: any) => {
+        const target = c.attachment_id ? `att-${currentAttachmentId(attachments, Number(c.attachment_id))}` : 'main';
+        setSelectedFileKey(files.some(f => f.key === target) ? target : null);
+        setFindRequest({ text: String(c.quoted_text || ''), page: c.page_number ? Number(c.page_number) : null, nonce: Date.now() });
+        document.getElementById('tng-document-viewer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    // Where a new anchored comment is: the shown supporting file (none: the main document) and page
+    const anchorContext = {
+        attachment_id: activeFile?.attachmentId ?? null,
+        page_number: viewerPage > 0 ? viewerPage : null,
+    };
     const showFile = (key: string) => {
         setSelectedFileKey(key);
         document.getElementById('tng-document-viewer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -351,6 +401,7 @@ export function DocumentDetailView({
         router.post(`/documents/${doc.document_id}/comments`, {
             comment: anchorComment.trim(),
             quoted_text: selectedOcrText.trim(),
+            ...anchorContext,
         }, {
             preserveScroll: true,
             onSuccess: () => {
@@ -646,10 +697,12 @@ export function DocumentDetailView({
                                     setSelectedOcrText(text);
                                     setAnchorOpen(true);
                                 }}
-                                // Only passages someone commented on are highlighted (on the main file and its signed copy)
-                                highlights={!activeFile || activeFile.key === 'main' || activeFile.key === 'signed'
-                                    ? comments.map((c: any) => c.quoted_text).filter((q: any): q is string => Boolean(q))
-                                    : []}
+                                // Only passages someone commented on are highlighted, on the file they are about
+                                highlights={activeFileComments.filter((c: any) => !c.fixed_at).map((c: any) => c.quoted_text)}
+                                // Edited in the system: what changed, highlighted here only (downloads stay clean)
+                                changes={activeChanges}
+                                onPageChange={setViewerPage}
+                                findRequest={findRequest}
                             />
                         </div>
                     </Card>
@@ -804,6 +857,10 @@ export function DocumentDetailView({
                             selectedSnippet={selectedOcrText}
                             onClearSnippet={() => setSelectedOcrText('')}
                             onViewAttachment={showAttachment}
+                            anchorContext={anchorContext}
+                            onOpenComment={openComment}
+                            canMarkFixed={Boolean(doc.return_to?.is_you)}
+                            currentUserId={Number(auth?.user?.id)}
                         />
 
                         {/* Digital Signatories: chosen by the sender, each signs when the document reaches them */}

@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils';
 import { AuditTrailTimeline } from '@/components/trackngo/AuditTrailTimeline';
 import { documentFileUrl } from '@/lib/document-files';
 import { useLiveUpdates } from '@/hooks/use-live-updates';
+import { csrfHeaders } from '@/lib/csrf';
 
 export interface TimelineEntry {
     _id: string;
@@ -45,6 +46,8 @@ export interface TimelineEntry {
     reason?: string;
     url?: string | null;
     user?: any;
+    /** The comment as the server sent it (id, file, page, Fixed) */
+    raw?: any;
 }
 
 interface DiscussionAuditTimelineProps {
@@ -60,6 +63,13 @@ interface DiscussionAuditTimelineProps {
     defaultPanel?: 'discussion' | 'audit';
     /** Show an attached file in the document viewer */
     onViewAttachment?: (attachmentId: number) => void;
+    /** Where a new anchored comment is: the shown supporting file (null: main document) and page */
+    anchorContext?: { attachment_id: number | null; page_number: number | null };
+    /** Show an anchored comment's passage in the document viewer */
+    onOpenComment?: (comment: any) => void;
+    /** The uploader marks anchored comments Fixed (their authors can reopen them) */
+    canMarkFixed?: boolean;
+    currentUserId?: number;
 }
 
 function formatBytes(bytes?: number): string {
@@ -82,9 +92,32 @@ export function DiscussionAuditTimeline({
     onActionCompleted,
     defaultPanel = 'audit',
     onViewAttachment,
+    anchorContext,
+    onOpenComment,
+    canMarkFixed = false,
+    currentUserId,
 }: DiscussionAuditTimelineProps) {
     const { auth } = usePage<any>().props;
     const authUser = auth?.user;
+
+    // Fixed / reopened: the uploader marks an anchored comment fixed; its author (or whoever marked it) reopens it
+    const [fixError, setFixError] = useState<string | null>(null);
+    const setFixed = async (commentId: number, fixed: boolean) => {
+        setFixError(null);
+        const res = await fetch(`/documents/${doc.document_id}/comments/${commentId}/fixed`, {
+            method: fixed ? 'POST' : 'DELETE',
+            headers: { ...csrfHeaders(), Accept: 'application/json' },
+            credentials: 'same-origin',
+        });
+
+        if (!res.ok) {
+            setFixError((await res.json().catch(() => ({})))?.message || 'The comment could not be updated.');
+
+            return;
+        }
+
+        router.reload({ only: ['dbComments', 'dbAuditTrail'] });
+    };
 
     // Distinct Panels: 'discussion' vs 'audit' (defaults to 'audit' for real-time visibility)
     const [activePanel, setActivePanel] = useState<'discussion' | 'audit'>(defaultPanel);
@@ -209,6 +242,7 @@ export function DiscussionAuditTimeline({
                 user_name: nameStr,
                 user_role: roleStr,
                 document_ref: doc?.reference_number,
+                raw: c,
             };
         });
 
@@ -242,7 +276,7 @@ export function DiscussionAuditTimeline({
             id: `opt-audit-${Date.now()}`,
             action: isAnchored ? 'Anchor' : 'Comment',
             description: isAnchored 
-                ? `Anchored note added: "${quoted.substring(0, 50)}..." — ${trimmed}` 
+                ? `Anchored note added: "${(quoted ?? '').substring(0, 50)}..." — ${trimmed}`
                 : trimmed,
             document_ref: doc?.reference_number,
             timestamp: now.toISOString(),
@@ -258,6 +292,8 @@ export function DiscussionAuditTimeline({
         router.post(`/documents/${doc.document_id}/comments`, {
             comment: trimmed,
             quoted_text: quoted,
+            // An anchored comment remembers the file and page its passage is on
+            ...(quoted && anchorContext ? anchorContext : {}),
         }, {
             preserveScroll: true,
             preserveState: true,
@@ -401,18 +437,51 @@ export function DiscussionAuditTimeline({
                                         </span>
                                     </div>
 
-                                    {/* Anchored Quote Passage */}
+                                    {/* Anchored Quote Passage: opens the file at that passage */}
                                     {item.is_anchored && item.quoted_text && (
-                                        <div className="mb-2 rounded-r-[6px] border-l-4 border-violet-500 bg-violet-50/70 p-2 text-[13px] text-violet-900 italic flex items-start gap-1.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => onOpenComment?.(item.raw)}
+                                            disabled={!onOpenComment || !item.raw?.id}
+                                            title="Show it in the document"
+                                            className={cn(
+                                                'mb-2 flex w-full items-start gap-1.5 rounded-r-[6px] border-l-4 p-2 text-left text-[13px] italic transition-colors',
+                                                item.raw?.fixed_at ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900' : 'border-violet-500 bg-violet-50/70 text-violet-900',
+                                                onOpenComment && item.raw?.id && 'cursor-pointer hover:bg-violet-100',
+                                            )}
+                                        >
                                             <Bookmark className="h-3.5 w-3.5 text-violet-600 shrink-0 mt-0.5" />
-                                            <span>"{item.quoted_text}"</span>
-                                        </div>
+                                            <span className="flex-1">"{item.quoted_text}"</span>
+                                            {item.raw?.page_number && <span className="shrink-0 not-italic text-[11px] font-medium text-violet-700">p. {item.raw.page_number}</span>}
+                                        </button>
                                     )}
 
                                     {/* 14px body text */}
                                     <p className="text-[14px] text-slate-800 leading-relaxed whitespace-pre-wrap">
                                         {item.comment}
                                     </p>
+
+                                    {/* Fixed: marked by the uploader; reopened by the comment's author */}
+                                    {item.is_anchored && item.raw?.id && (
+                                        <div className="mt-2 flex items-center justify-between gap-2">
+                                            {item.raw.fixed_at ? (
+                                                <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-emerald-700">
+                                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                                    Fixed{item.raw.fixed_by_name ? ` by ${item.raw.fixed_by_name}` : ''}
+                                                </span>
+                                            ) : <span />}
+                                            {!item.raw.fixed_at && canMarkFixed && Number(item.raw.user_id) !== Number(currentUserId) && (
+                                                <button type="button" onClick={() => setFixed(Number(item.raw.id), true)} className="rounded-md border border-emerald-300 px-2 py-0.5 text-[12px] font-semibold text-emerald-700 hover:bg-emerald-50">
+                                                    Mark fixed
+                                                </button>
+                                            )}
+                                            {item.raw.fixed_at && (Number(item.raw.user_id) === Number(currentUserId) || Number(item.raw.fixed_by) === Number(currentUserId)) && (
+                                                <button type="button" onClick={() => setFixed(Number(item.raw.id), false)} className="text-[12px] font-medium text-slate-600 hover:underline">
+                                                    {Number(item.raw.user_id) === Number(currentUserId) ? 'Reopen' : 'Undo'}
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             ))
                         ) : (
@@ -424,6 +493,7 @@ export function DiscussionAuditTimeline({
                                 </p>
                             </div>
                         )}
+                        {fixError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[13px] font-medium text-red-700">{fixError}</p>}
                         <div ref={discussionEndRef} />
                     </div>
 

@@ -49,6 +49,9 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
     const [forwardModalOpen, setForwardModalOpen] = useState(false);
     const [returnModalOpen, setReturnModalOpen] = useState(false);
     const [correctionModalOpen, setCorrectionModalOpen] = useState(false);
+    // Returned to its uploader: editing the files in the system, and resubmitting the edited files
+    const [editorOpen, setEditorOpen] = useState(false);
+    const [resubmitEditsOpen, setResubmitEditsOpen] = useState(false);
 
     const [confirmState, setConfirmState] = useState({ isOpen: false, action: '', title: '', message: '', btnText: '' });
     const [successState, setSuccessState] = useState({ isOpen: false, title: '', message: '' });
@@ -170,6 +173,10 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
         setReturnModalOpen,
         correctionModalOpen,
         setCorrectionModalOpen,
+        editorOpen,
+        setEditorOpen,
+        resubmitEditsOpen,
+        setResubmitEditsOpen,
         confirmState,
         successState,
         setSuccessState,

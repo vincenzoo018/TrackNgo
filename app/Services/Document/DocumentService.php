@@ -446,19 +446,29 @@ class DocumentService implements DocumentServiceInterface
         }
     }
 
-    public function addComment(int $documentId, string $comment, User $actor, ?string $ipAddress = null, ?string $quotedText = null): DocumentComment
+    public function addComment(int $documentId, string $comment, User $actor, ?string $ipAddress = null, ?string $quotedText = null, ?int $attachmentId = null, ?int $pageNumber = null): DocumentComment
     {
         $document = Document::findOrFail($documentId);
         $this->ensureCanViewContents($document, $actor);
         $quotedText = $quotedText !== null && trim($quotedText) !== '' ? trim($quotedText) : null;
 
-        // Anchored comments keep the passage of the document they refer to
+        // Anchored comments keep the passage of the document they refer to, and the file, version and page it is on
+        $attachment = $quotedText !== null && $attachmentId
+            ? DocumentAttachment::where('document_id', $document->document_id)->find($attachmentId)
+            : null;
+        if ($quotedText !== null && $attachmentId && !$attachment) {
+            throw ValidationException::withMessages(['attachment_id' => 'That file is not part of this document.']);
+        }
+
         $docComment = DocumentComment::create([
-            'document_id' => $document->document_id,
-            'user_id'     => $actor->id,
-            'comment'     => $comment,
-            'is_anchored' => $quotedText !== null,
-            'quoted_text' => $quotedText,
+            'document_id'    => $document->document_id,
+            'user_id'        => $actor->id,
+            'comment'        => $comment,
+            'is_anchored'    => $quotedText !== null,
+            'quoted_text'    => $quotedText,
+            'attachment_id'  => $attachment?->attachment_id,
+            'version_number' => $quotedText === null ? null : ($attachment ? (int) $attachment->version_number : $document->currentVersionNumber()),
+            'page_number'    => $quotedText !== null ? $pageNumber : null,
         ]);
 
         $this->auditTrailService->logDocumentAction(

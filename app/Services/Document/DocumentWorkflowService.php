@@ -800,8 +800,16 @@ class DocumentWorkflowService
         if ($paper && ($mainFile || $files !== [])) {
             throw ValidationException::withMessages(['files' => 'A paper-only document has no files. Correct the paper and resend it.']);
         }
-        if (!$paper && !$mainFile && $files === []) {
-            throw ValidationException::withMessages(['files' => 'Attach the corrected file or at least one supporting file.']);
+        // Files edited in the system (DocumentEditService) are part of the correction too
+        $edits = app(DocumentEditService::class);
+        $hasDrafts = !$paper && $edits->hasDrafts($document, $actor);
+        if (!$paper && !$mainFile && $files === [] && !$hasDrafts) {
+            throw ValidationException::withMessages(['files' => 'Attach the corrected file or at least one supporting file, or edit the document first.']);
+        }
+        if ($mainFile && $edits->hasMainDraft($document, $actor)) {
+            throw ValidationException::withMessages([
+                'main_file' => 'You also edited the main document in the system. Keep one: discard that draft or remove the uploaded file.',
+            ]);
         }
 
         $actingFor = $this->oic->actingFor($document, $actor);
@@ -830,9 +838,26 @@ class DocumentWorkflowService
         $storedPaths = [];
 
         try {
-            $delivery = DB::transaction(function () use ($document, $files, $note, $reason, $actor, $ip, $version, $mainFile, $ocrText, $actingFor, $actingAs, $returner, &$storedPaths) {
+            $delivery = DB::transaction(function () use ($document, $files, $note, $reason, $actor, $ip, $version, $mainFile, $ocrText, $actingFor, $actingAs, $returner, $edits, $hasDrafts, &$storedPaths) {
                 $fileNames = [];
                 $revision = null;
+
+                // Edited in the system: each draft becomes the new version of its file
+                if ($hasDrafts) {
+                    $signedEarlierVersion = $document->signatories()->where('user_id', $actingAs->id)->whereNotNull('signed_at')->exists();
+                    $applied = $edits->applyDrafts($document, $actor, $reason, $ip);
+                    $storedPaths = array_merge($storedPaths, $applied['paths']);
+                    $fileNames = array_merge($fileNames, $applied['names']);
+                    if ($applied['revision']) {
+                        $revision = $applied['revision'];
+                        $version = "v{$revision->version_number}.0";
+                        // Fixed flow: sending the corrected file on is their approval of it, so they sign the new version now
+                        if ($signedEarlierVersion && !$document->route_based) {
+                            $this->signatureService->stampIfDue($document, $actor, $ip);
+                        }
+                    }
+                }
+
                 if ($mainFile) {
                     $signedEarlierVersion = $document->signatories()->where('user_id', $actingAs->id)->whereNotNull('signed_at')->exists();
                     $revision = $this->revisionService->create($document, $mainFile, $reason, $actor, $ip, $ocrText);

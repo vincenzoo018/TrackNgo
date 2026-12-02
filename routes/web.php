@@ -65,6 +65,11 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::post('/documents/{id}/ocr-text', [\App\Http\Controllers\DocumentController::class, 'saveOcrText'])->name('documents.ocrText');
         // Area OCR → "Save to document": the checked text of a page goes into the document's digital copy (Word)
         Route::post('/documents/{id}/digital-copy', [\App\Http\Controllers\DocumentDigitalCopyController::class, 'store'])->whereNumber('id')->name('documents.digitalCopy');
+        // Editing a returned document in the system: the uploader's private drafts, and the Fixed status of comments
+        Route::post('/documents/{id}/drafts', [\App\Http\Controllers\DocumentEditController::class, 'saveDraft'])->whereNumber('id')->name('documents.drafts.save');
+        Route::delete('/documents/{id}/drafts/{target}', [\App\Http\Controllers\DocumentEditController::class, 'discardDraft'])->whereNumber('id')->name('documents.drafts.discard');
+        Route::post('/documents/{id}/comments/{commentId}/fixed', [\App\Http\Controllers\DocumentEditController::class, 'markFixed'])->whereNumber(['id', 'commentId'])->name('documents.comments.fixed');
+        Route::delete('/documents/{id}/comments/{commentId}/fixed', [\App\Http\Controllers\DocumentEditController::class, 'reopen'])->whereNumber(['id', 'commentId'])->name('documents.comments.reopen');
         // Digital Copy card: change the order of the pages, or take a page out
         Route::post('/documents/{id}/digital-copy/pages/{page}/move', [\App\Http\Controllers\DocumentDigitalCopyController::class, 'move'])->whereNumber(['id', 'page'])->name('documents.digitalCopy.move');
         Route::delete('/documents/{id}/digital-copy/pages/{page}', [\App\Http\Controllers\DocumentDigitalCopyController::class, 'destroy'])->whereNumber(['id', 'page'])->name('documents.digitalCopy.remove');
@@ -92,7 +97,7 @@ Route::middleware(['auth', 'active'])->group(function () {
     Route::get('/documents/{id}/files/{kind}/{name}', [\App\Http\Controllers\DocumentFileController::class, 'show'])
         ->whereNumber('id')->whereIn('kind', ['main', 'signed'])->name('documents.files');
     Route::get('/documents/{id}/files/{kind}/{fileId}/{name}', [\App\Http\Controllers\DocumentFileController::class, 'item'])
-        ->whereNumber('id')->whereNumber('fileId')->whereIn('kind', ['attachment', 'attachment-signed', 'revision', 'revision-signed'])->name('documents.files.item');
+        ->whereNumber('id')->whereNumber('fileId')->whereIn('kind', ['attachment', 'attachment-signed', 'revision', 'revision-signed', 'draft'])->name('documents.files.item');
 
     // Written notice of the extension (printable / PDF), for the people handling the document
     Route::get('/documents/{id}/extension-notice', [\App\Http\Controllers\DocumentComplianceController::class, 'notice'])->whereNumber('id')->name('documents.extensionNotice');
