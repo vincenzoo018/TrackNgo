@@ -1,7 +1,6 @@
 import { Check, Copy, FileCheck2, FileDown, MessageSquareQuote, ScanText } from 'lucide-react';
 import { useState } from 'react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
-import { docxFromText } from '@/lib/docx-text';
 
 /** new: the page is not in the digital copy yet · append: below its saved text · replace: instead of it */
 export type DigitalCopySaveMode = 'new' | 'append' | 'replace';
@@ -55,6 +54,8 @@ export function AreaTextModal({
         setSaving(true);
 
         try {
+            // The Word writer (JSZip) is loaded only when a Word file is made
+            const { docxFromText } = await import('@/lib/docx-text');
             const blob = await docxFromText(value);
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');

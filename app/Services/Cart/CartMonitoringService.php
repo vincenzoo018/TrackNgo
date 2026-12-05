@@ -82,17 +82,22 @@ class CartMonitoringService
             ->groupBy('document_id')
             ->pluck('sent_at', 'document_id');
         $now = now();
+        // Open route-based documents: the step of their own route, read for the whole list at once
+        $routeStages = app(\App\Services\Document\DocumentRoute::class)->stages(
+            $documents->filter(fn (Document $document) => $document->route_based && !ArtaClock::isClosed($document))
+        );
 
         return $documents->map(fn (Document $document) => $this->row(
             $document,
             $escalations->get($document->document_id, collect()),
             $activity[$document->document_id] ?? null,
             $followUps[$document->document_id] ?? null,
-            $now
+            $now,
+            $routeStages[$document->document_id] ?? null
         ))->values();
     }
 
-    private function row(Document $document, Collection $escalations, ?array $activity, ?string $lastFollowUp, CarbonInterface $now): array
+    private function row(Document $document, Collection $escalations, ?array $activity, ?string $lastFollowUp, CarbonInterface $now, ?array $routeStage = null): array
     {
         $timing = $this->clock->evaluate($document, $now);
         $closed = $timing['status'] === ArtaClock::COMPLETED;
@@ -125,7 +130,7 @@ class CartMonitoringService
             'is_internal'           => (bool) $document->is_internal,
             'status'                => $document->status,
             'status_label'          => self::statusLabel($document->status),
-            'stage'                 => $this->stage($document, $closed),
+            'stage'                 => $this->stage($document, $closed, $routeStage),
             'is_closed'             => $closed,
             'is_pending'            => !$closed && in_array(strtolower((string) $document->status), self::PENDING_STATUSES, true),
             'date_received'         => $this->iso($document->date_filed ?? $document->created_at),
@@ -169,11 +174,11 @@ class CartMonitoringService
     }
 
     /** Workflow stage in plain words, e.g. "Department review" (step 3 of 7) */
-    private function stage(Document $document, bool $closed): array
+    private function stage(Document $document, bool $closed, ?array $routeStage = null): array
     {
         // Route-based documents: the step of their own route, e.g. "Signature — Hon. Mayor"
         if ($document->route_based && !$closed) {
-            return app(\App\Services\Document\DocumentRoute::class)->stage($document);
+            return $routeStage ?? app(\App\Services\Document\DocumentRoute::class)->stage($document);
         }
 
         $total = (int) ($document->total_steps ?: ($document->is_internal ? 6 : 7));

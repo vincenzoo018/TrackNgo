@@ -83,6 +83,7 @@ class NotificationService
 
         // 2. Compute Deadline Notifications & Record Audit Trail on state change
         $deadlineItems = [];
+        $statusChanges = [];
         $warningCount = 0;
         $overdueCount = 0;
         $escalatedCount = 0;
@@ -125,7 +126,7 @@ class NotificationService
             }
 
             if ($severity) {
-                self::logDeadlineStatusChangeIfNeeded($doc, $severity, $dueDateCarbon);
+                $statusChanges[] = [$doc, $severity, $dueDateCarbon];
 
                 $deadlineItems[] = [
                     'id'                     => 'deadline-' . $doc->document_id . '-' . $severity,
@@ -144,6 +145,8 @@ class NotificationService
                 ];
             }
         }
+
+        self::logDeadlineStatusChanges($statusChanges);
 
         // 3. Fetch persisted Receipt Notifications (and follow-ups CART sent to this handler)
         $receiptQuery = SystemNotification::whereIn('type', ['receipt', CartAlerts::FOLLOW_UP])
@@ -234,26 +237,41 @@ class NotificationService
     }
 
     /**
-     * Automatically log "Deadline Status Change" event in Audit Trail if not already logged today.
+     * Automatically log a "Deadline Status Change" event in the Audit Trail for each document whose status was not
+     * logged yet today. Today's entries for all of them are read in one query (this runs on every page load).
+     *
+     * @param  list<array{0: Document, 1: string, 2: Carbon}>  $changes  document, severity, due date
      */
-    private static function logDeadlineStatusChangeIfNeeded(Document $doc, string $severity, Carbon $dueDate): void
+    private static function logDeadlineStatusChanges(array $changes): void
     {
-        $today = Carbon::today();
-        // Plain words (and distinct, so today's entry for the same status is found again)
-        $severityLabel = match ($severity) {
-            'warning'   => 'Near deadline',
-            'overdue'   => 'Past deadline',
-            'escalated' => 'Overdue notice sent',
-            default     => ucfirst($severity),
-        };
-        $existingLog = AuditTrail::where('document_id', $doc->document_id)
-            ->where('action', 'Deadline Status Change')
-            ->where('description', 'like', "%{$severityLabel}%")
-            ->whereDate('timestamp', $today)
-            ->exists();
+        if (!$changes) {
+            return;
+        }
 
-        if (!$existingLog) {
-            AuditTrail::create([
+        $today = Carbon::today();
+        $loggedToday = AuditTrail::whereIn('document_id', array_unique(array_map(fn (array $change) => $change[0]->document_id, $changes)))
+            ->where('action', 'Deadline Status Change')
+            ->whereDate('timestamp', $today)
+            ->get(['document_id', 'description'])
+            ->groupBy('document_id');
+
+        foreach ($changes as [$doc, $severity, $dueDate]) {
+            // Plain words (and distinct, so today's entry for the same status is found again)
+            $severityLabel = match ($severity) {
+                'warning'   => 'Near deadline',
+                'overdue'   => 'Past deadline',
+                'escalated' => 'Overdue notice sent',
+                default     => ucfirst($severity),
+            };
+            // Same test as a LIKE '%label%' on the description (case-insensitive)
+            $existingLog = $loggedToday->get($doc->document_id, collect())
+                ->contains(fn (AuditTrail $entry) => stripos((string) $entry->description, $severityLabel) !== false);
+
+            if ($existingLog) {
+                continue;
+            }
+
+            $entry = AuditTrail::create([
                 'category'     => 'action',
                 'document_id'  => $doc->document_id,
                 'document_ref' => $doc->reference_number,
@@ -265,6 +283,8 @@ class NotificationService
                 'ip_address'   => request()->ip() ?? '127.0.0.1',
                 'timestamp'    => now(),
             ]);
+            // Counted as logged for the rest of this run too
+            $loggedToday->put($doc->document_id, $loggedToday->get($doc->document_id, collect())->push($entry));
         }
     }
 }

@@ -39,6 +39,12 @@ class ArtaMonitor
 
     public function syncIfDue(): void
     {
+        // The scheduler runs the monitor every minute (arta:monitor); a page load only fills in while it is down, so
+        // CART pages do not wait for a run (and its SMS / email notices) the scheduler is doing anyway
+        if (\App\Services\BackgroundTasks::schedulerRunning()) {
+            return;
+        }
+
         if (Cache::add('cart:arta-monitor', true, (int) config('arta.sync_interval_seconds', 60))) {
             $this->run();
         }

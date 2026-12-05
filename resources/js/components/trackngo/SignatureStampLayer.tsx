@@ -1,5 +1,5 @@
-import { BLOCK_LAYOUT, TEXT_SCALE } from '@/lib/signed-pdf';
-import type { SignatureBlock } from '@/lib/signed-pdf';
+import { BLOCK_LAYOUT, TEXT_SCALE } from '@/lib/signature-layout';
+import type { SignatureBlock } from '@/lib/signature-layout';
 
 const pct = (v: number) => `${v * 100}%`;
 

@@ -33,7 +33,7 @@ import { csrfHeaders } from '@/lib/csrf';
 import { extractTextFromUrl, readPdfArea } from '@/lib/ocr';
 // Legacy PDF.js build with the bundled worker (see lib/pdfjs.ts)
 import * as pdfjsLib from '@/lib/pdfjs';
-import type { SignatureBlock } from '@/lib/signed-pdf';
+import type { SignatureBlock } from '@/lib/signature-layout';
 import { cn } from '@/lib/utils';
 
 // Only needed for PDFs with CJK / non-embedded standard fonts; jsDelivr mirrors the exact npm version

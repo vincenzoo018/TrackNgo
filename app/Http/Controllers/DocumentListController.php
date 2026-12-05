@@ -65,6 +65,7 @@ class DocumentListController extends Controller
         // Download / Print a paper copy (PIN asked first) for those who may open the document; a confidential one
         // keeps its title hidden from everyone else
         $viewer = request()->user();
+        self::withoutContents($documents);
         foreach ($documents as $document) {
             $canOpen = $document->contentsVisibleTo($viewer);
             $document->setAttribute('can_download', $canOpen && (bool) ($document->signed_file_path ?: $document->attachment_path));
@@ -81,8 +82,20 @@ class DocumentListController extends Controller
         ]);
     }
 
+    /**
+     * The text read from each document (OCR) is not part of a list: it is often most of the page (hundreds of KB for
+     * a few scanned documents, more with every upload) and no list shows it. The document page still has it, for
+     * those who may open the document.
+     */
+    private static function withoutContents(Collection $documents): Collection
+    {
+        return $documents->makeHidden(['ocr_text']);
+    }
+
     private function renderList(string $view, Collection $documents): Response
     {
+        self::withoutContents($documents);
+
         return Inertia::render($view, [
             // Returned / Resent markers next to the status
             'dbDocuments'     => $this->lists->withReturnInfo($documents),

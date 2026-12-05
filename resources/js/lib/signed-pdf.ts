@@ -11,112 +11,12 @@ import type { PDFFont, PDFImage, PDFPage } from 'pdf-lib';
 import { csrfHeaders } from '@/lib/csrf';
 import * as pdfjsLib from '@/lib/pdfjs';
 import { documentFileUrl } from '@/lib/document-files';
+import { A4, attachmentsNeedingSignedCopy, BAND_BOTTOM, BLOCK_LAYOUT, signatureBlocks, signersOf, stampableKind, TEXT_SCALE } from '@/lib/signature-layout';
+import type { SignableAttachment, SignatureBlock } from '@/lib/signature-layout';
 
-export type StampableKind = 'pdf' | 'image' | 'other';
-
-/** Area of one signature block, as fractions (0..1) of the page, origin top-left */
-export type SignatureSlot = { x: number; y: number; w: number; h: number };
-
-export type SignatureBlock = {
-    key: string;
-    slot: SignatureSlot;
-    signed: boolean;
-    image: string | null;
-    name: string;
-    position: string;
-    date: string;
-};
-
-const A4 = { width: 595.28, height: 841.89 };
-
-// Signature band at the bottom of the last page
-const PER_ROW = 3;
-const ROW_HEIGHT = 0.105;
-const BAND_BOTTOM = 0.965;
-const MARGIN_X = 0.07;
-const GAP = 0.03;
-
-// Inside a block (fractions of its height): image on top, signature line, then name / position / date
-export const BLOCK_LAYOUT = {
-    imageBottom: 0.52,
-    line: 0.55,
-    name: 0.69,
-    position: 0.82,
-    date: 0.95,
-};
-// Text sizes relative to the page width (about 7.5 pt / 6.5 pt on A4)
-export const TEXT_SCALE = { name: 7.5 / A4.width, small: 6.5 / A4.width };
-
-export function stampableKind(path?: string | null): StampableKind {
-    const ext =
-        (path || '').split(/[?#]/)[0].split('.').pop()?.toLowerCase() || '';
-
-    if (ext === 'pdf') {
-        return 'pdf';
-    }
-
-    if (['png', 'jpg', 'jpeg'].includes(ext)) {
-        return 'image';
-    }
-
-    return 'other';
-}
-
-export function signatureSlots(count: number): SignatureSlot[] {
-    const perRow = Math.min(Math.max(count, 1), PER_ROW);
-    const rows = Math.ceil(count / perRow);
-    const width = (1 - 2 * MARGIN_X - GAP * (perRow - 1)) / perRow;
-
-    return Array.from({ length: count }, (_, i) => {
-        const row = Math.floor(i / perRow);
-        const inRow = Math.min(perRow, count - row * perRow);
-        // A shorter last row is centred
-        const offset = ((perRow - inRow) * (width + GAP)) / 2;
-
-        return {
-            x: MARGIN_X + offset + (i % perRow) * (width + GAP),
-            y: BAND_BOTTOM - (rows - row) * ROW_HEIGHT,
-            w: width,
-            h: ROW_HEIGHT,
-        };
-    });
-}
-
-function formatSignedAt(value?: string | null): string {
-    if (!value) {
-        return '';
-    }
-
-    const d = new Date(value);
-
-    return isNaN(d.getTime())
-        ? ''
-        : d.toLocaleString('en-US', {
-              month: 'short',
-              day: 'numeric',
-              year: 'numeric',
-              hour: 'numeric',
-              minute: '2-digit',
-          });
-}
-
-/** One block per signatory in signing order; unsigned ones keep their place until stamped. */
-export function signatureBlocks(signatories: any[] = []): SignatureBlock[] {
-    const slots = signatureSlots(signatories.length);
-
-    return signatories.map((s, i) => ({
-        key: `sig-${s.signatory_id ?? i}`,
-        slot: slots[i],
-        signed: Boolean(s.signed_at),
-        image: s.signature?.signature_image ?? null,
-        // An Officer-in-Charge signed in the official's place: their own name and designation are stamped
-        name: (s.signature?.capacity && s.signature?.signer?.name) || s.user?.name || 'Signatory',
-        position: s.signature?.capacity || [s.user?.role?.role_name, s.user?.department?.department_name]
-            .filter(Boolean)
-            .join(', '),
-        date: formatSignedAt(s.signed_at),
-    }));
-}
+// The layout lives in signature-layout.ts (no pdf-lib), so pages that only show the blocks stay light
+export { attachmentsNeedingSignedCopy, BLOCK_LAYOUT, signatureBlocks, signatureSlots, stampableKind, TEXT_SCALE } from '@/lib/signature-layout';
+export type { SignableAttachment, SignatureBlock, SignatureSlot, StampableKind } from '@/lib/signature-layout';
 
 async function fetchBytes(url: string): Promise<ArrayBuffer> {
     const res = await fetch(url, { credentials: 'same-origin' });
@@ -515,39 +415,6 @@ export async function generateSignedCopy(doc: any): Promise<void> {
         },
     );
     await uploadSignedCopy(doc.document_id, bytes, doc.reference_number, signedCount, 'pdf', version);
-}
-
-/** A supporting file as the document page receives it (DocumentController@page → dbAttachments) */
-export type SignableAttachment = {
-    attachment_id: number;
-    file_name: string;
-    file_path: string;
-    kind?: string | null;
-    /** A PDF, Word or photo file a signer may choose to sign */
-    stampable?: boolean;
-    /** Signatures on it now (the signatories' current signatures that chose it) */
-    signature_ids?: number[];
-    /** Someone chose to sign it before: "Sign & Approve" starts with it ticked */
-    signed_before?: boolean;
-    signed_file_path?: string | null;
-    signed_copy_signatures?: number;
-};
-
-/** The signatories whose current signature was stamped on this supporting file, in signing order */
-function signersOf(doc: any, attachment: SignableAttachment): any[] {
-    const ids = new Set((attachment.signature_ids ?? []).map(Number));
-
-    return (doc.signatories ?? []).filter((s: any) => s.signed_at && ids.has(Number(s.signature_id ?? s.signature?.signature_id)));
-}
-
-/** Supporting files whose stamped copy is missing signatures given on them */
-export function attachmentsNeedingSignedCopy(attachments: SignableAttachment[] = []): SignableAttachment[] {
-    return attachments.filter((a) => {
-        const signed = a.signature_ids?.length ?? 0;
-        const onCopy = a.signed_file_path ? Number(a.signed_copy_signatures || 0) : 0;
-
-        return a.stampable && signed > onCopy;
-    });
 }
 
 /**

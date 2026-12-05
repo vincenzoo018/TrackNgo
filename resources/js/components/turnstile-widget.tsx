@@ -94,8 +94,10 @@ type TurnstileWidgetProps = {
 const INTERACTION_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel'] as const;
 
 /**
- * Cloudflare Turnstile captcha with an "I'm not a robot" box: Cloudflare's check starts only when the person ticks
- * it, then Cloudflare's own widget takes its place (Verifying… → Success!, or its checkbox for a suspicious visitor).
+ * Cloudflare Turnstile captcha with an "I'm not a robot" box: the person must tick it, then Cloudflare's own widget
+ * takes its place (Success!, or Verifying… / its checkbox for a suspicious visitor). Cloudflare's check already runs,
+ * hidden under the box, once its widget is ready, so the tick is usually instant; the token reaches the form only on
+ * the tick, and the server verifies it the same way.
  * Inside a form it also adds a hidden `turnstile_token` input, so a plain <Form> posts the token by itself; with
  * useForm, keep it in the form data through onTokenChange.
  *
@@ -116,6 +118,12 @@ export default function TurnstileWidget({
     const onTokenChangeRef = useRef(onTokenChange);
     /** Ticked before Cloudflare's widget was ready: run the check as soon as it is */
     const tickWhenReadyRef = useRef(false);
+    /** The box is ticked (callbacks read it; they were created with the widget) */
+    const tickedRef = useRef(false);
+    /** Cloudflare's check is running (started early, under the box, or by the tick) */
+    const checkingRef = useRef(false);
+    /** A token from the early check, handed to the form only when the box is ticked */
+    const earlyTokenRef = useRef('');
     // Cloudflare's script is fetched only after the first interaction (or a tick)
     const [armed, setArmed] = useState(() => Boolean(typeof window !== 'undefined' && window.turnstile));
     const [ready, setReady] = useState(false);
@@ -137,9 +145,25 @@ export default function TurnstileWidget({
         onTokenChangeRef.current = onTokenChange;
     }, [onTokenChange]);
 
+    /**
+     * Cloudflare's check starts as soon as its widget is ready, hidden under the box, so ticking it is usually
+     * instant. The token still reaches the form only when the box is ticked, and the server checks it as before.
+     */
+    const checkEarly = useCallback(() => {
+        if (!widgetIdRef.current || !containerRef.current || !window.turnstile || tickedRef.current || checkingRef.current) {
+            return;
+        }
+
+        checkingRef.current = true;
+        window.turnstile.execute(containerRef.current);
+    }, []);
+
     /** Back to the unticked box, with Cloudflare's widget waiting for the next tick */
     const untick = useCallback(() => {
         onTokenChangeRef.current?.('');
+        tickedRef.current = false;
+        checkingRef.current = false;
+        earlyTokenRef.current = '';
         setTicked(false);
 
         if (widgetIdRef.current && window.turnstile) {
@@ -147,7 +171,13 @@ export default function TurnstileWidget({
         }
     }, []);
 
-    useImperativeHandle(ref, () => ({ reset: untick }), [untick]);
+    // After a submit (each token passes once) the next check starts at once, ready for the next tick
+    useImperativeHandle(ref, () => ({
+        reset: () => {
+            untick();
+            checkEarly();
+        },
+    }), [untick, checkEarly]);
 
     useEffect(() => {
         if (!armed) {
@@ -157,6 +187,15 @@ export default function TurnstileWidget({
         let cancelled = false;
         let widgetId: string | null = null;
         const emit = (token: string) => onTokenChangeRef.current?.(token);
+        // An early check that ran out (token expired after 5 minutes, unsolved challenge): the next tick checks again
+        const dropEarlyCheck = () => {
+            checkingRef.current = false;
+            earlyTokenRef.current = '';
+
+            if (widgetId && window.turnstile) {
+                window.turnstile.reset(widgetId);
+            }
+        };
 
         loadTurnstile()
             .then((turnstile) => {
@@ -175,12 +214,24 @@ export default function TurnstileWidget({
                         appearance: 'execute',
                         'refresh-expired': 'manual',
                         'response-field-name': TURNSTILE_FIELD,
-                        callback: emit,
+                        // Passed: straight to the form once ticked; from the early check, kept until the tick
+                        callback: (token: string) => {
+                            checkingRef.current = false;
+
+                            if (tickedRef.current) {
+                                emit(token);
+                            } else {
+                                earlyTokenRef.current = token;
+                            }
+                        },
                         // An expired token (5 minutes) or an unsolved challenge needs a fresh tick
-                        'expired-callback': untick,
-                        'timeout-callback': untick,
+                        'expired-callback': () => (tickedRef.current ? untick() : dropEarlyCheck()),
+                        'timeout-callback': () => (tickedRef.current ? untick() : dropEarlyCheck()),
                         // Cloudflare's widget shows the error itself and retries on its own
-                        'error-callback': () => emit(''),
+                        'error-callback': () => {
+                            earlyTokenRef.current = '';
+                            emit('');
+                        },
                     }) ?? null;
                 widgetIdRef.current = widgetId;
                 setReady(widgetId !== null);
@@ -188,10 +239,14 @@ export default function TurnstileWidget({
                 // The box was ticked while Cloudflare was still loading: start its check now
                 if (widgetId !== null && tickWhenReadyRef.current) {
                     tickWhenReadyRef.current = false;
+                    tickedRef.current = true;
+                    checkingRef.current = true;
                     setTicked(true);
                     turnstile.execute(containerRef.current);
                 } else {
+                    tickedRef.current = false;
                     setTicked(false);
+                    checkEarly();
                 }
             })
             .catch(() => {
@@ -208,8 +263,10 @@ export default function TurnstileWidget({
             }
 
             widgetIdRef.current = null;
+            checkingRef.current = false;
+            earlyTokenRef.current = '';
         };
-    }, [armed, siteKey, action, theme, untick]);
+    }, [armed, siteKey, action, theme, untick, checkEarly]);
 
     const tick = () => {
         if (
@@ -224,7 +281,24 @@ export default function TurnstileWidget({
             return;
         }
 
+        tickedRef.current = true;
         setTicked(true);
+
+        // The early check already passed: the tick is instant
+        if (earlyTokenRef.current) {
+            const token = earlyTokenRef.current;
+            earlyTokenRef.current = '';
+            onTokenChangeRef.current?.(token);
+
+            return;
+        }
+
+        // Still running (or showing a challenge to solve): its result reaches the form when it finishes
+        if (checkingRef.current) {
+            return;
+        }
+
+        checkingRef.current = true;
         window.turnstile.execute(containerRef.current);
     };
 

@@ -1,6 +1,6 @@
 import { FileSignature, FileText, Image as ImageIcon, Lock } from 'lucide-react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
-import type { SignableAttachment } from '@/lib/signed-pdf';
+import type { SignableAttachment } from '@/lib/signature-layout';
 
 const fileIcon = (name: string) => (/\.(png|jpe?g)$/i.test(name) ? ImageIcon : FileText);
 
