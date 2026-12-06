@@ -4,6 +4,7 @@ namespace App\Services\User;
 
 use App\Mail\VerificationCodeMail;
 use App\Models\ContactVerification;
+use App\Models\SystemSetting;
 use App\Models\User;
 use App\Rules\PhilippineMobileNumber;
 use App\Services\Email\EmailService;
@@ -153,6 +154,11 @@ class ContactVerificationService
     {
         $errors = [];
         foreach ($this->changed($values, $account) as $channel => $destination) {
+            // A new account's mobile number skips its code while the Administrator's switch is off (no approved
+            // Semaphore sender name yet); its format and network prefix are still validated
+            if ($account === null && $channel === ContactVerification::SMS && !SystemSetting::newAccountSmsCodeOn()) {
+                continue;
+            }
             if (!$this->isVerified($actor, $channel, $destination)) {
                 $errors[self::FIELDS[$channel]] = $channel === ContactVerification::EMAIL
                     ? 'Verify this email address with the code sent to it before saving.'

@@ -1,7 +1,7 @@
 import { ContactVerifier } from '@/components/trackngo/ContactVerifier';
 import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
 import { DocumentPinFields, PIN_RULES_HINT } from '@/components/trackngo/DocumentPinFields';
-import { MOBILE_HINT, MOBILE_LENGTH, documentPinError, emailError, mobileDigits, mobileNumberError, nameError } from '@/lib/form-rules';
+import { MOBILE_HINT, MOBILE_LENGTH, documentPinError, emailError, finishedName, mobileDigits, mobileNumberError, nameError, typedEmail, typedName } from '@/lib/form-rules';
 
 /** Code confirmation of the mobile number and email (new accounts: both; edits: the ones that changed) */
 export type ContactVerificationProps = {
@@ -11,6 +11,8 @@ export type ContactVerificationProps = {
     savedEmail?: string | null;
     savedMobile?: string | null;
     userId?: number | string | null;
+    /** false: the mobile number needs no SMS code (new accounts while the System Configuration switch is off) */
+    mobileCodeRequired?: boolean;
 };
 
 export type EmployeeFieldValues = {
@@ -90,6 +92,11 @@ export function validateEmployee(
 /** Name, contact, department / role, password and document PIN fields of the HR Add and Edit Employee pages. */
 export function EmployeeFormFields({ data, setData, errors, departments, roles, passwordPlaceholder, pinMode, hasPin = false, verification }: Props) {
     const pinRequired = pinMode === 'register' && roleNeedsPin(roles, data.role_id);
+    // Leaving a name box puts the name in proper case ("jUAN dela CRUZ" → "Juan Dela Cruz")
+    const tidyName = (field: 'first_name' | 'middle_name' | 'last_name') => (e: React.FocusEvent<HTMLInputElement>) => {
+        const name = finishedName(e.target);
+        if (name !== data[field]) setData(field, name);
+    };
 
     return (
         <>
@@ -101,8 +108,10 @@ export function EmployeeFormFields({ data, setData, errors, departments, roles, 
                             <input
                                 type="text"
                                 maxLength={60}
+                                autoCapitalize="words"
                                 value={data.first_name}
-                                onChange={e => setData('first_name', e.target.value)}
+                                onChange={e => setData('first_name', typedName(e.target))}
+                                onBlur={tidyName('first_name')}
                                 className={`w-full rounded-xl border px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20 ${errors.first_name ? 'border-red-500' : 'border-[var(--tng-slate-200)]'}`}
                                 placeholder="First Name (e.g. Juan)"
                             />
@@ -112,8 +121,10 @@ export function EmployeeFormFields({ data, setData, errors, departments, roles, 
                             <input
                                 type="text"
                                 maxLength={60}
+                                autoCapitalize="words"
                                 value={data.middle_name}
-                                onChange={e => setData('middle_name', e.target.value)}
+                                onChange={e => setData('middle_name', typedName(e.target))}
+                                onBlur={tidyName('middle_name')}
                                 className={`w-full rounded-xl border px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20 ${errors.middle_name ? 'border-red-500' : 'border-[var(--tng-slate-200)]'}`}
                                 placeholder="Middle Name (Optional)"
                             />
@@ -123,8 +134,10 @@ export function EmployeeFormFields({ data, setData, errors, departments, roles, 
                             <input
                                 type="text"
                                 maxLength={60}
+                                autoCapitalize="words"
                                 value={data.last_name}
-                                onChange={e => setData('last_name', e.target.value)}
+                                onChange={e => setData('last_name', typedName(e.target))}
+                                onBlur={tidyName('last_name')}
                                 className={`w-full rounded-xl border px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20 ${errors.last_name ? 'border-red-500' : 'border-[var(--tng-slate-200)]'}`}
                                 placeholder="Last Name (e.g. Dela Cruz)"
                             />
@@ -137,8 +150,10 @@ export function EmployeeFormFields({ data, setData, errors, departments, roles, 
                     <input
                         type="email"
                         maxLength={100}
+                        autoCapitalize="none"
+                        spellCheck={false}
                         value={data.email}
-                        onChange={e => setData('email', e.target.value)}
+                        onChange={e => setData('email', typedEmail(e.target))}
                         className={`w-full rounded-xl border px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20 ${errors.email ? 'border-red-500' : 'border-[var(--tng-slate-200)]'}`}
                         placeholder="juan@mati.gov.ph"
                     />
@@ -200,14 +215,16 @@ export function EmployeeFormFields({ data, setData, errors, departments, roles, 
                     {errors.mobile_number
                         ? <p className="text-xs text-red-500">{errors.mobile_number}</p>
                         : <p className="text-xs text-[var(--tng-slate-400)]">{MOBILE_HINT}</p>}
-                    <ContactVerifier
-                        channel="mobile"
-                        value={data.mobile_number}
-                        savedValue={verification.savedMobile}
-                        userId={verification.userId}
-                        verified={verification.verified}
-                        onVerified={verification.onVerified}
-                    />
+                    {verification.mobileCodeRequired !== false && (
+                        <ContactVerifier
+                            channel="mobile"
+                            value={data.mobile_number}
+                            savedValue={verification.savedMobile}
+                            userId={verification.userId}
+                            verified={verification.verified}
+                            onVerified={verification.onVerified}
+                        />
+                    )}
                 </div>
                 <div className="space-y-2">
                     <label className="text-sm font-medium text-[var(--tng-slate-700)]">Password</label>

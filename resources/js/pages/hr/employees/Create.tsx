@@ -12,9 +12,11 @@ import { toast } from 'sonner';
 type Props = {
     dbDepartments: any[];
     dbRoles: any[];
+    /** Whether the mobile number needs its SMS code (System Configuration switch; the email always does) */
+    newAccountSmsCode?: boolean;
 };
 
-export default function Create({ dbDepartments, dbRoles }: Props) {
+export default function Create({ dbDepartments, dbRoles, newAccountSmsCode = true }: Props) {
     const signatureRef = useRef<any>(null);
     const [signatureError, setSignatureError] = useState('');
     const { data, setData, post, processing: isProcessing, errors: formErrors, clearErrors, setError, transform } = useForm({
@@ -58,7 +60,7 @@ export default function Create({ dbDepartments, dbRoles }: Props) {
             found.email = VERIFY_FIRST.email;
         }
 
-        if (!found.mobile_number && needsVerification('mobile', data.mobile_number, null, verified)) {
+        if (newAccountSmsCode && !found.mobile_number && needsVerification('mobile', data.mobile_number, null, verified)) {
             found.mobile_number = VERIFY_FIRST.mobile;
         }
 
@@ -124,7 +126,7 @@ export default function Create({ dbDepartments, dbRoles }: Props) {
                         roles={dbRoles}
                         passwordPlaceholder="Set login password"
                         pinMode="register"
-                        verification={{ verified, onVerified: markVerified }}
+                        verification={{ verified, onVerified: markVerified, mobileCodeRequired: newAccountSmsCode }}
                     />
 
                     <div className="space-y-3">

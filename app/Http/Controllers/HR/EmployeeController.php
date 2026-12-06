@@ -7,12 +7,14 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreDocumentRequest;
 use App\Models\Department;
 use App\Models\Role;
+use App\Models\SystemSetting;
 use App\Models\User;
 use App\Rules\PhilippineMobileNumber;
 use App\Services\User\AccountGuard;
 use App\Services\User\ContactVerificationService;
 use App\Services\User\DocumentPinService;
 use App\Support\EmailAddress;
+use App\Support\PersonName;
 use App\Support\PhilippineMobile;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -43,6 +45,8 @@ class EmployeeController extends Controller
             'dbEmployees' => $employees,
             'dbDepartments' => $departments,
             'dbRoles' => $roles,
+            // Whether Add Employee asks for the mobile number's SMS code (System Configuration switch)
+            'newAccountSmsCode' => SystemSetting::newAccountSmsCodeOn(),
         ]);
     }
 
@@ -54,6 +58,7 @@ class EmployeeController extends Controller
         return Inertia::render('hr/employees/Create', [
             'dbDepartments' => $departments,
             'dbRoles' => $roles,
+            'newAccountSmsCode' => SystemSetting::newAccountSmsCodeOn(),
         ]);
     }
 
@@ -95,10 +100,13 @@ class EmployeeController extends Controller
         return redirect()->route('hr.employees.index')->with('success', 'Employee saved successfully.');
     }
 
-    /** Mobile numbers stored as 09XXXXXXXXX and emails trimmed and lower-case, before they are validated */
+    /**
+     * Before validation: mobile numbers as 09XXXXXXXXX, emails trimmed and lower-case, names in proper case
+     * ("jUAN dela CRUZ" → "Juan Dela Cruz")
+     */
     private static function normalizeContact(Request $request): void
     {
-        $request->merge([
+        $request->merge(PersonName::formatFields($request->all()) + [
             'mobile_number' => PhilippineMobile::normalizeInput($request->input('mobile_number')),
             'email'         => EmailAddress::normalizeInput($request->input('email')),
         ]);
