@@ -68,6 +68,8 @@ const MIN_CONFIDENCE = 50;
 const MIN_WORDS = 3;
 /** Photos are scaled down to this many pixels on the longer side (plenty for OCR, keeps the PDF small) */
 const MAX_IMAGE_SIDE = 3000;
+/** Most OCR engines read the pages of one scan side by side (each holds its own copy of the language data) */
+const MAX_OCR_WORKERS = 4;
 /** A4 in PDF points: a converted photo is fitted to it */
 const A4 = { short: 595.28, long: 841.89 };
 
@@ -107,6 +109,24 @@ async function openWorker(onProgress?: OcrProgress): Promise<TesseractWorker> {
         corePath: absolute(tesseractCoreUrl),
         langPath: absolute(TESSDATA_PATH),
     });
+}
+
+/**
+ * How many OCR engines read a multi-page scan at once: about one per two CPU threads, at most MAX_OCR_WORKERS, and
+ * fewer where the browser reports little memory (every engine and the page it reads take memory).
+ */
+function ocrConcurrency(pages: number): number {
+    const cores = navigator.hardwareConcurrency || 2;
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    let engines = Math.min(MAX_OCR_WORKERS, Math.max(1, Math.floor(cores / 2)));
+
+    if (memory !== undefined && memory <= 2) {
+        engines = 1;
+    } else if (memory !== undefined && memory <= 4) {
+        engines = Math.min(engines, 2);
+    }
+
+    return Math.max(1, Math.min(engines, pages));
 }
 
 type PageOcr = { text: string; layer: Uint8Array | null };
@@ -346,51 +366,92 @@ async function digitizePdf(file: File, options: DigitizeOptions): Promise<Digiti
         const layers = new Map<number, Layer[]>();
 
         if (toRead.length) {
-            const worker = await openWorker(onProgress);
+            const readPage = async (worker: TesseractWorker, { n, scannedPage, regions }: (typeof toRead)[number]) => {
+                const page = await pdf.getPage(n);
+                // A page shown rotated (/Rotate) is read upright, but its layer would land sideways: text only
+                const upright = page.rotate % 360 === 0;
+                const read: string[] = [];
 
-            try {
-                for (const [i, { n, scannedPage, regions }] of toRead.entries()) {
-                    if (pastDeadline(deadline)) {
-                        result.pagesSkipped += toRead.length - i;
-                        break;
+                for (const region of regions) {
+                    const scale = renderScaleFor(region, region.pixelsPerPoint);
+                    const canvas = await renderPdfRect(page, region, scale);
+                    // A whole scanned page has its own layout (columns, forms); a picture (usually a photographed
+                    // page) is read as one block, its curved lines straightened
+                    const ocr = await recognizePage(worker, canvas, makeSearchable && upright, scannedPage ? '3' : '6', 72 * scale, !scannedPage);
+                    canvas.width = 0;
+                    canvas.height = 0;
+
+                    if (ocr.text) {
+                        read.push(ocr.text);
                     }
 
-                    onProgress?.(toRead.length > 1 ? `Running OCR on page ${n} (${i + 1} of ${toRead.length})...` : 'Running OCR on the scanned page...');
-                    const page = await pdf.getPage(n);
-                    // A page shown rotated (/Rotate) is read upright, but its layer would land sideways: text only
-                    const upright = page.rotate % 360 === 0;
-                    const read: string[] = [];
-
-                    for (const region of regions) {
-                        const scale = renderScaleFor(region, region.pixelsPerPoint);
-                        const canvas = await renderPdfRect(page, region, scale);
-                        // A whole scanned page has its own layout (columns, forms); a picture (usually a photographed
-                        // page) is read as one block, its curved lines straightened
-                        const ocr = await recognizePage(worker, canvas, makeSearchable && upright, scannedPage ? '3' : '6', 72 * scale, !scannedPage);
-                        canvas.width = 0;
-                        canvas.height = 0;
-
-                        if (ocr.text) {
-                            read.push(ocr.text);
-                        }
-
-                        if (ocr.layer) {
-                            layers.set(n, [...(layers.get(n) ?? []), { rect: region, bytes: ocr.layer }]);
-                        }
-                    }
-
-                    result.pagesRead++;
-
-                    if (read.length) {
-                        result.pagesWithText++;
-                        const pictureText = read.join('\n\n');
-                        texts[n - 1] = scannedPage
-                            ? (pictureText.length > texts[n - 1].length ? pictureText : texts[n - 1])
-                            : `${texts[n - 1]}\n\n${pictureText}`;
+                    if (ocr.layer) {
+                        layers.set(n, [...(layers.get(n) ?? []), { rect: region, bytes: ocr.layer }]);
                     }
                 }
+
+                result.pagesRead++;
+
+                if (read.length) {
+                    result.pagesWithText++;
+                    const pictureText = read.join('\n\n');
+                    texts[n - 1] = scannedPage
+                        ? (pictureText.length > texts[n - 1].length ? pictureText : texts[n - 1])
+                        : `${texts[n - 1]}\n\n${pictureText}`;
+                }
+            };
+
+            // Several engines read the pages side by side, each taking the next page still to read; a page is read
+            // exactly as before, only sooner. Pages not started by the deadline are skipped (what was read is kept).
+            let nextIndex = 0;
+            let done = 0;
+            let failed = false;
+            const report = () => onProgress?.(toRead.length > 1
+                ? `Running OCR on the scanned pages (${done} of ${toRead.length} done)...`
+                : 'Running OCR on the scanned page...');
+            const readPages = async (worker: TesseractWorker) => {
+                while (!failed && nextIndex < toRead.length) {
+                    const index = nextIndex++;
+
+                    if (pastDeadline(deadline)) {
+                        result.pagesSkipped++;
+                        continue;
+                    }
+
+                    try {
+                        await readPage(worker, toRead[index]);
+                    } catch (error) {
+                        failed = true;
+
+                        throw error;
+                    }
+
+                    done++;
+                    report();
+                }
+            };
+
+            // The first engine starts reading at once; the others join while it works (by then the language data is
+            // in the browser's cache, so it is downloaded only once)
+            const first = await openWorker(onProgress);
+            const engines: TesseractWorker[] = [first];
+            const extra = Array.from({ length: ocrConcurrency(toRead.length) - 1 }, () =>
+                openWorker().then((worker) => {
+                    engines.push(worker);
+
+                    return worker;
+                }));
+            report();
+
+            try {
+                await Promise.all([
+                    readPages(first),
+                    // An extra engine that cannot start (e.g. low memory) is simply left out
+                    ...extra.map((starting) => starting.then(readPages, () => undefined)),
+                ]);
             } finally {
-                await worker.terminate();
+                await Promise.allSettled(extra);
+                await Promise.allSettled(engines.map((worker) => worker.terminate()));
             }
         }
 

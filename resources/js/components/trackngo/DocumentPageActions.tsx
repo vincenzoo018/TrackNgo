@@ -1,8 +1,9 @@
+import { lazy, Suspense } from 'react';
 import type { ReactNode } from 'react';
 import { ConfirmActionModal } from '@/components/trackngo/ConfirmActionModal';
+import { reloadEditInfo } from '@/components/trackngo/document-edit-shared';
+import type { AnchoredComment } from '@/components/trackngo/document-edit-shared';
 import { DocumentDetailView, actionButton } from '@/components/trackngo/DocumentDetailView';
-import { DocumentEditor, reloadEditInfo } from '@/components/trackngo/DocumentEditor';
-import type { AnchoredComment } from '@/components/trackngo/DocumentEditor';
 import { ForwardModal } from '@/components/trackngo/ForwardModal';
 import { HolderStatusCard } from '@/components/trackngo/HolderStatusCard';
 import { PaperRouteActions } from '@/components/trackngo/PaperRouteActions';
@@ -12,7 +13,10 @@ import { SignFilesModal } from '@/components/trackngo/SignFilesModal';
 import { SuccessModal } from '@/components/trackngo/SuccessModal';
 import type { DocumentPage } from '@/hooks/use-document-page';
 import { describeHolder } from '@/lib/document-holder';
-import type { SignableAttachment } from '@/lib/signed-pdf';
+import type { SignableAttachment } from '@/lib/signature-layout';
+
+// The editor (PDF / Word editing, OCR) is fetched only for a returned document its uploader can edit
+const DocumentEditor = lazy(() => import('@/components/trackngo/DocumentEditor').then((m) => ({ default: m.DocumentEditor })));
 
 /** The supporting files a signer may choose to sign (PDF, Word, photos; never the digital copy) */
 export function signableFiles(attachments: any[] = []): SignableAttachment[] {
@@ -279,18 +283,20 @@ export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, o
             )}
 
             {(doc.edit_info?.files?.length ?? 0) > 0 && (
-                <DocumentEditor
-                    isOpen={page.editorOpen}
-                    onClose={() => page.setEditorOpen(false)}
-                    doc={doc}
-                    files={doc.edit_info.files}
-                    drafts={doc.edit_info.drafts ?? []}
-                    attachments={page.attachments}
-                    comments={anchoredComments}
-                    currentUserId={Number(page.auth?.user?.id)}
-                    isUploader={Boolean(doc.return_to?.is_you)}
-                    onChanged={reloadEditInfo}
-                />
+                <Suspense fallback={null}>
+                    <DocumentEditor
+                        isOpen={page.editorOpen}
+                        onClose={() => page.setEditorOpen(false)}
+                        doc={doc}
+                        files={doc.edit_info.files}
+                        drafts={doc.edit_info.drafts ?? []}
+                        attachments={page.attachments}
+                        comments={anchoredComments}
+                        currentUserId={Number(page.auth?.user?.id)}
+                        isUploader={Boolean(doc.return_to?.is_you)}
+                        onChanged={reloadEditInfo}
+                    />
+                </Suspense>
             )}
 
             <ResubmitEditsModal

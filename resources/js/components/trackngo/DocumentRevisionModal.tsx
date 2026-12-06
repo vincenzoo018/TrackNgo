@@ -1,12 +1,11 @@
 import { router, usePage } from '@inertiajs/react';
 import { FilePlus2, FileText, Loader2, PenLine, UploadCloud } from 'lucide-react';
 import React, { useRef, useState } from 'react';
-import { UPLOAD_OCR_BUDGET_MS, digitizeDocument, withTimeout } from '@/lib/ocr';
+import { digitizeUpload } from '@/lib/ocr-upload';
 import { requestJson } from '@/lib/request';
 import { cn } from '@/lib/utils';
 import { BaseModal, ModalField, ModalPrimaryButton, ModalSecondaryButton } from './BaseModal';
 
-const OCR_TIMEOUT_MS = UPLOAD_OCR_BUDGET_MS + 60000;
 /** Formats the viewer and signature stamping handle (same as at filing) */
 const ACCEPT = '.pdf,.docx,.png,.jpg,.jpeg';
 const ACCEPTED_NAME = /\.(pdf|docx|png|jpe?g)$/i;
@@ -58,10 +57,7 @@ export function useVersionFile() {
         setFile(picked);
         setOcrText('');
         setReading(true);
-        const digitized = await withTimeout(
-            digitizeDocument(picked, { maxBytes, deadline: Date.now() + UPLOAD_OCR_BUDGET_MS }),
-            OCR_TIMEOUT_MS,
-        ).catch(() => null);
+        const digitized = await digitizeUpload(picked, { maxBytes }).catch(() => null);
 
         // A file picked meanwhile replaces this one
         if (latest.current === picked) {

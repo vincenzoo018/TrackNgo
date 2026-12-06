@@ -9,6 +9,7 @@ use App\Models\MayoralAction;
 use App\Models\RoutingSlip;
 use App\Models\User;
 use App\Services\Oic\OicService;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
@@ -28,6 +29,10 @@ use Illuminate\Support\Collection;
  */
 class DocumentRoute
 {
+    /** What the steps read from the document (loaded fresh every time) */
+    private const RELATIONS = ['submitter.department', 'currentHolder.department', 'heldFor', 'routeStops.user.department', 'mayoralActions'];
+    private const SLIP_RELATIONS = ['fromUser.department', 'actingFor'];
+
     public const DONE = 'done';
     public const CURRENT = 'current';
     public const PENDING = 'pending';
@@ -81,15 +86,72 @@ class DocumentRoute
     public function steps(Document $document): array
     {
         // Fresh: the same request may just have moved the document
-        $document->load(['submitter.department', 'currentHolder.department', 'heldFor', 'routeStops.user.department', 'mayoralActions']);
-        $office = fn (?User $user) => $user?->department?->department_name;
+        $document->load(self::RELATIONS);
+        $slips = RoutingSlip::with(self::SLIP_RELATIONS)->where('document_id', $document->document_id)->orderBy('slip_id')->get();
+
+        return $this->buildSteps($document, $slips, $this->clerks());
+    }
+
+    /**
+     * stage() for many documents at once (the CART lists): the relations, the routing slips and the Receiving Clerk
+     * are read once for the whole list instead of about fifteen queries per document. Same result as stage() on
+     * each; the documents passed in are left as they are (copies of them get the relations).
+     *
+     * @return array<int, array{label: string, step: int, total: int}> keyed by document_id
+     */
+    public function stages(Collection $documents): array
+    {
+        if ($documents->isEmpty()) {
+            return [];
+        }
+
+        $copies = new EloquentCollection($documents->map(fn (Document $document) => clone $document)->values()->all());
+        $copies->load(self::RELATIONS);
+        // Paper-only documents show whether the paper has been scanned in (liveStatus)
+        (new EloquentCollection($copies->filter(fn (Document $document) => $document->is_physical)->values()->all()))
+            ->loadMissing('paperReceiver');
+        $slips = RoutingSlip::with(self::SLIP_RELATIONS)
+            ->whereIntegerInRaw('document_id', $copies->pluck('document_id')->all())
+            ->orderBy('slip_id')
+            ->get()
+            ->groupBy('document_id');
+        $clerks = $this->clerks();
+
+        $stages = [];
+        foreach ($copies as $document) {
+            $stages[$document->document_id] = $this->stageOf(
+                $this->buildSteps($document, $slips->get($document->document_id, new EloquentCollection), $clerks)
+            );
+        }
+
+        return $stages;
+    }
+
+    /**
+     * The active Receiving Clerk (named on the Release step) and every Receiving Clerk's id (their returns count there).
+     *
+     * @return array{0: ?User, 1: list<int>}
+     */
+    private function clerks(): array
+    {
         $clerk = User::with('department')->where('is_active', true)->whereHas('role', fn ($q) => $q->where('role_name', 'Receiving Clerk'))->first();
-        $slips = RoutingSlip::with(['fromUser.department', 'actingFor'])->where('document_id', $document->document_id)->orderBy('slip_id')->get();
+        $clerkIds = User::whereHas('role', fn ($q) => $q->where('role_name', 'Receiving Clerk'))->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        return [$clerk, $clerkIds];
+    }
+
+    /**
+     * @param  Collection<int, RoutingSlip>  $slips  the document's routing slips, oldest first
+     * @param  array{0: ?User, 1: list<int>}  $clerks  from clerks()
+     */
+    private function buildSteps(Document $document, Collection $slips, array $clerks): array
+    {
+        [$clerk, $clerkIds] = $clerks;
+        $office = fn (?User $user) => $user?->department?->department_name;
         $status = strtolower((string) $document->status);
         $closed = $document->isClosed();
         $vetoed = $status === Document::STATUS_VETOED;
         $stopped = $vetoed;
-        $clerkIds = User::whereHas('role', fn ($q) => $q->where('role_name', 'Receiving Clerk'))->pluck('id')->map(fn ($id) => (int) $id)->all();
 
         // Returns made from each place on the route (an OIC returns from the official's place)
         $returnsBy = $slips->where('action', 'return')
@@ -262,7 +324,11 @@ class DocumentRoute
     /** Current stage in plain words for CART, e.g. "Signature — Hon. Mayor". */
     public function stage(Document $document): array
     {
-        $steps = $this->steps($document);
+        return $this->stageOf($this->steps($document));
+    }
+
+    private function stageOf(array $steps): array
+    {
         $index = collect($steps)->search(fn ($step) => $step['status'] === self::CURRENT);
         $step = $index === false ? end($steps) : $steps[$index];
 

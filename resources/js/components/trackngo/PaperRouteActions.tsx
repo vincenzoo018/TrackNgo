@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { actionButton } from '@/components/trackngo/DocumentDetailView';
 import { HolderStatusCard } from '@/components/trackngo/HolderStatusCard';
-import { ScanQrModal } from '@/components/trackngo/ScanQrModal';
+import { LazyScanQrModal as ScanQrModal } from '@/components/trackngo/LazyScanQrModal';
 import type { DocumentPage } from '@/hooks/use-document-page';
 import { describeHolder } from '@/lib/document-holder';
 

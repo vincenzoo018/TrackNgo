@@ -23,6 +23,9 @@ class WorkingDayCalendar
     /** @var array<string, string>|null 'Y-m-d' => holiday name */
     private ?array $holidays = null;
 
+    /** @var list<int>|null day numbers (dayNumber) of the holidays that fall on a weekday */
+    private ?array $weekdayHolidays = null;
+
     public function timezone(): string
     {
         return config('arta.timezone', 'Asia/Manila');
@@ -111,14 +114,50 @@ class WorkingDayCalendar
 
         $sign = $b->lt($a) ? -1 : 1;
         [$start, $end] = $sign < 0 ? [$b, $a] : [$a, $b];
-        $days = 0;
-        for ($day = $start->copy()->addDay(); $day->lte($end); $day->addDay()) {
-            if ($this->isWorkingDay($day)) {
-                $days++;
+
+        // Counted rather than walked day by day (CART evaluates every document on each page): the weekdays after
+        // $start up to and including $end, less the holidays among them that fall on a weekday
+        $first = self::dayNumber($start->toDateString());
+        $last = self::dayNumber($end->toDateString());
+        $days = self::weekdaysThrough($last) - self::weekdaysThrough($first);
+        foreach ($this->weekdayHolidays() as $holiday) {
+            if ($holiday > $first && $holiday <= $last) {
+                $days--;
             }
         }
 
         return $sign * $days;
+    }
+
+    /** Days since 1970-01-01 of a 'Y-m-d' date */
+    private static function dayNumber(string $date): int
+    {
+        [$year, $month, $day] = array_map('intval', explode('-', $date));
+
+        return intdiv(gmmktime(0, 0, 0, $month, $day, $year), 86400);
+    }
+
+    /**
+     * Weekdays (Monday to Friday) up to and including day number $day, counted from a fixed Monday: the difference
+     * between two days gives the weekdays after the first up to and including the second.
+     */
+    private static function weekdaysThrough(int $day): int
+    {
+        // Day 0 (1970-01-01) was a Thursday, so +3 puts every Monday on a multiple of 7
+        $shifted = $day + 3;
+        $weeks = intdiv($shifted, 7) - ($shifted % 7 < 0 ? 1 : 0);
+        $weekday = $shifted - $weeks * 7; // 0 = Monday … 6 = Sunday
+
+        return $weeks * 5 + min($weekday + 1, 5);
+    }
+
+    /** @return list<int> */
+    private function weekdayHolidays(): array
+    {
+        return $this->weekdayHolidays ??= array_values(array_filter(
+            array_map(fn (string $date) => self::dayNumber($date), array_keys($this->holidays())),
+            fn (int $day) => self::weekdaysThrough($day) !== self::weekdaysThrough($day - 1)
+        ));
     }
 
     /** Working days from $from to $to, both included (leave applications) */
@@ -155,6 +194,7 @@ class WorkingDayCalendar
     public function flush(): void
     {
         $this->holidays = null;
+        $this->weekdayHolidays = null;
     }
 
     /** @return array<string, string> */

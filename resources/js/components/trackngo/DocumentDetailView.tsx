@@ -5,9 +5,9 @@ import type { DigitalCopySaveMode, DigitalCopySaveResult } from '@/components/tr
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { DigitalCopyCard } from '@/components/trackngo/DigitalCopyCard';
 import DiscussionAuditTimeline from '@/components/trackngo/DiscussionAuditTimeline';
+import { currentAttachmentId } from '@/components/trackngo/document-edit-shared';
 import { ComplianceActions, DocumentCompliancePanel } from '@/components/trackngo/DocumentCompliancePanel';
 import { DocumentCorrectionModal, findReturner } from '@/components/trackngo/DocumentCorrectionModal';
-import { currentAttachmentId } from '@/components/trackngo/DocumentEditor';
 import { DocumentMetadataModal } from '@/components/trackngo/DocumentMetadataModal';
 import { DocumentRevisionModal } from '@/components/trackngo/DocumentRevisionModal';
 import { SignatoriesPanel, summarizeSignatures } from '@/components/trackngo/DocumentSigning';
@@ -25,7 +25,7 @@ import { StepProgress } from '@/components/trackngo/StepProgress';
 import { getArtaDueDate } from '@/lib/arta';
 import { describeHolder, isCurrentHolder } from '@/lib/document-holder';
 import { qrDataUrl, useTrackingLink } from '@/lib/qr';
-import { attachmentsNeedingSignedCopy, generateAttachmentSignedCopies, generateSignedCopy, signatureBlocks, stampableKind } from '@/lib/signed-pdf';
+import { attachmentsNeedingSignedCopy, signatureBlocks, stampableKind } from '@/lib/signature-layout';
 import { getStandardizedStatus } from '@/lib/status-helper';
 import { documentFileUrl } from '@/lib/document-files';
 
@@ -286,6 +286,8 @@ export function DocumentDetailView({
         try {
             const summary = summarizeSignatures(target);
             const mainDue = summary.required && summary.signed > (target.signed_file_path ? Number(target.signed_copy_signatures || 0) : 0);
+            // The PDF writer (pdf-lib) is loaded only when signatures are stamped
+            const { generateAttachmentSignedCopies, generateSignedCopy } = await import('@/lib/signed-pdf');
 
             if (mainDue) {
                 await generateSignedCopy(target);

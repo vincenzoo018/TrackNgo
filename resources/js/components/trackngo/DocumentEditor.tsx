@@ -1,9 +1,10 @@
-import { router } from '@inertiajs/react';
 import { Check, ChevronLeft, ChevronRight, Eraser, FileText, Loader2, MessageSquareQuote, MousePointer2, RotateCcw, Trash2, Type, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { MutableRefObject } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ConfirmActionModal } from '@/components/trackngo/ConfirmActionModal';
+import { commentTarget } from '@/components/trackngo/document-edit-shared';
+import type { AnchoredComment, EditableFile, FileDraft } from '@/components/trackngo/document-edit-shared';
 import { csrfHeaders } from '@/lib/csrf';
 import { documentFileUrl } from '@/lib/document-files';
 import { applyDocxEdits, markedDocx, renderedParagraph, renderedText } from '@/lib/docx-edit';
@@ -13,23 +14,9 @@ import { applyImageEdits, applyPdfEdits, changesFromOps, drawOps, measureAddedTe
 import type { EditOp, EditTool } from '@/lib/pdf-edit';
 import * as pdfjsLib from '@/lib/pdfjs';
 
-/** A file the uploader may edit (DocumentEditService::editableFiles) */
-export type EditableFile = { target: string; name: string; type: string; attachment_id: number | null };
-export type FileDraft = { draft_id: number; target: string; operations: any; changes: any; updated_at: string | null };
-export type AnchoredComment = {
-    id: number;
-    user_id: number;
-    user_name?: string;
-    user_role?: string;
-    comment: string;
-    quoted_text: string;
-    attachment_id: number | null;
-    page_number: number | null;
-    fixed_at: string | null;
-    fixed_by: number | null;
-    fixed_by_name?: string | null;
-    created_at?: string;
-};
+// Shared with the document page, which must not load this editor until it is needed
+export { commentTarget, currentAttachmentId, reloadEditInfo } from '@/components/trackngo/document-edit-shared';
+export type { AnchoredComment, EditableFile, FileDraft } from '@/components/trackngo/document-edit-shared';
 
 type Built = { file: Blob; ext: string; operations: unknown; changes: unknown; text: string | null };
 type SurfaceApi = { build: (readText: boolean, onProgress: (message: string) => void) => Promise<Built | null> };
@@ -37,28 +24,6 @@ type Focus = { comment: AnchoredComment; nonce: number } | null;
 
 const compact = (value: string) => value.toLowerCase().replace(/\s+/g, '');
 const newId = () => Math.random().toString(36).slice(2, 10);
-
-/** The current version of a supporting file (an edited file replaces its earlier version) */
-export function currentAttachmentId(attachments: any[], attachmentId: number): number {
-    let id = attachmentId;
-
-    for (let guard = 0; guard < 50; guard++) {
-        const next = attachments.find((a) => Number(a.previous_attachment_id) === id);
-
-        if (!next) {
-            break;
-        }
-
-        id = Number(next.attachment_id);
-    }
-
-    return id;
-}
-
-/** Which file (editor target) an anchored comment is about */
-export function commentTarget(attachments: any[], comment: { attachment_id: number | null }): string {
-    return comment.attachment_id ? String(currentAttachmentId(attachments, Number(comment.attachment_id))) : 'main';
-}
 
 async function fetchBytes(url: string): Promise<ArrayBuffer> {
     const res = await fetch(url, { credentials: 'same-origin' });
@@ -1139,6 +1104,3 @@ export function DocumentEditor({
         document.body,
     );
 }
-
-/** After the draft is saved or discarded, the page's data is refreshed */
-export const reloadEditInfo = () => router.reload({ only: ['dbDocument', 'dbComments', 'dbAuditTrail', 'dbAttachments'] });

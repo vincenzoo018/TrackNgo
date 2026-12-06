@@ -21,6 +21,9 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->encryptCookies(except: ['appearance', 'sidebar_state']);
 
+        // Outermost, so it measures the finished page (only acts on `php artisan serve`)
+        $middleware->prepend(\App\Http\Middleware\EndResponseEarlyOnDevServer::class);
+
         $middleware->redirectUsersTo(function (Request $request) {
             $user = $request->user();
             if (!$user) return '/login';

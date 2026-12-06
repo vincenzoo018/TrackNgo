@@ -1,5 +1,3 @@
-import { getDocument } from '@/lib/pdfjs';
-
 /**
  * Print a file the server streamed after the document-PIN check, through the browser's own print window (printer,
  * copies, paper size, page range). The file is first laid out as ordinary pages in a hidden same-origin frame:
@@ -66,6 +64,8 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 
 /** Each PDF page as a PNG object URL, in order */
 async function pdfPages(blob: Blob): Promise<string[]> {
+    // PDF.js is loaded only when a PDF is printed (the print button sits on pages that never show a PDF)
+    const { getDocument } = await import('@/lib/pdfjs');
     const task = getDocument({ data: new Uint8Array(await blob.arrayBuffer()) });
     const pdf = await task.promise;
     const urls: string[] = [];

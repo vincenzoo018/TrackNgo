@@ -4,14 +4,10 @@ import { toast } from 'sonner';
 import { Plus, ScanLine, Loader2, FileText, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, X, Paperclip, Printer, Tag } from 'lucide-react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { ClientInfoSection, ClientInfo, EMPTY_CLIENT, validateClient } from '@/components/trackngo/ClientInfoSection';
-import { UPLOAD_OCR_BUDGET_MS, digitizeDocument, withTimeout } from '@/lib/ocr';
 import type { DigitizedDocument } from '@/lib/ocr';
+import { digitizeUpload } from '@/lib/ocr-upload';
 import { qrDataUrl, useTrackingLink } from '@/lib/qr';
 import { ACCEPTED_FILE_TYPES, acceptFiles, megabytes, useUploadLimits } from '@/lib/upload-files';
-
-// OCR must never block submission: scanned pages and photos take several seconds each. Pages past the budget are
-// skipped (what was read is kept); this hard stop only guards against a stuck engine
-const OCR_TIMEOUT_MS = UPLOAD_OCR_BUDGET_MS + 60000;
 
 // Human-readable labels for server validation errors that have no inline slot in the form
 const FIELD_LABELS: Record<string, string> = {
@@ -248,10 +244,7 @@ export default function CreateDocumentModal({
     // or photo with text becomes a searchable PDF. On any failure the original file is kept without text.
     const readDocument = async (file: File): Promise<DigitizedDocument> => {
         try {
-            return await withTimeout(
-                digitizeDocument(file, { onProgress: setScanMessage, maxBytes: maxUploadBytes, deadline: Date.now() + UPLOAD_OCR_BUDGET_MS }),
-                OCR_TIMEOUT_MS,
-            );
+            return await digitizeUpload(file, { onProgress: setScanMessage, maxBytes: maxUploadBytes });
         } catch (error) {
             console.error('Error reading document text:', error);
             return { text: '', file, converted: false, pagesRead: 0, pagesWithText: 0, pagesSkipped: 0 };

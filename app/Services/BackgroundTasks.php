@@ -50,8 +50,9 @@ class BackgroundTasks
                 'auto-release'  => fn () => app(AutoReleaseService::class)->run(),
                 'pending SMS'   => fn () => app(SmsService::class)->sendDue(),
                 'pending email' => fn () => app(EmailService::class)->sendDeferred(),
-                // Email retries waiting on the queue (a short run that stops when the queue is empty)
-                'queue'         => fn () => Artisan::call('queue:work', ['--stop-when-empty' => true, '--max-time' => 20]),
+                // Email retries waiting on the queue (a short run that stops when the queue is empty). --sleep=0: an
+                // idle worker otherwise sleeps 3 s before it notices the queue is empty, which held up a page load
+                'queue'         => fn () => Artisan::call('queue:work', ['--stop-when-empty' => true, '--max-time' => 20, '--sleep' => 0]),
             ] as $task => $run) {
                 try {
                     $run();
