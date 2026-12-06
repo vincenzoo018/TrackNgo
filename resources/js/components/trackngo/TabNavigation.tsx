@@ -48,7 +48,8 @@ export default function TabNavigation<T extends string = string>({
 
             {/* ── Desktop & Tablet Tab Bar (>= 640px) ────────────────────────── */}
             <nav
-                className="hidden sm:flex items-center gap-1 border-b border-[var(--tng-slate-200)] overflow-x-auto no-scrollbar"
+                // overflow-y-hidden: the tabs' 1px underline overlap must not turn into a vertical scrollbar
+                className="hidden sm:flex items-center gap-1 border-b border-[var(--tng-slate-200)] overflow-x-auto overflow-y-hidden no-scrollbar"
                 aria-label={ariaLabel}
             >
                 {tabs.map((tab) => {

@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Http\Controllers\HR;
+namespace App\Http\Controllers\Admin;
 
 use App\Contracts\AuditTrailServiceInterface;
 use App\Http\Controllers\Controller;
@@ -9,6 +9,10 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
+/**
+ * Offices (departments) are created and managed by the Administrator only. HR adds employees and assigns them to an
+ * existing office on the employee form, but no longer creates or edits offices (Dec 2026).
+ */
 class DepartmentController extends Controller
 {
     public function __construct(
@@ -18,9 +22,16 @@ class DepartmentController extends Controller
     public function index()
     {
         $departments = Department::with('head')->withCount('users')->orderBy('department_name', 'asc')->get();
-        $users = User::orderBy('last_name', 'asc')->orderBy('first_name', 'asc')->get();
 
-        return Inertia::render('hr/departments/Index', [
+        // The Department Head picker needs only a name and email: active accounts, plus any current head
+        $currentHeads = Department::whereNotNull('head_id')->pluck('head_id');
+        $users = User::where('is_active', true)
+            ->orWhereIn('id', $currentHeads)
+            ->orderBy('last_name')->orderBy('first_name')
+            ->get(['id', 'first_name', 'middle_name', 'last_name', 'email'])
+            ->map(fn (User $user) => ['id' => $user->id, 'name' => $user->name, 'email' => $user->email]);
+
+        return Inertia::render('admin/departments/Index', [
             'dbDepartments' => $departments,
             'dbUsers' => $users,
         ]);
@@ -36,7 +47,14 @@ class DepartmentController extends Controller
             'is_active' => 'required|boolean',
         ]);
 
-        Department::create($validated);
+        $department = Department::create($validated);
+
+        $this->auditTrailService->logUserAction(
+            action: 'Create Department',
+            description: "Admin created department {$department->department_name}",
+            actor: $request->user(),
+            ipAddress: $request->ip()
+        );
 
         return redirect()->back()->with('success', 'Department created successfully.');
     }
@@ -55,7 +73,7 @@ class DepartmentController extends Controller
 
         $this->auditTrailService->logUserAction(
             action: 'Update Department',
-            description: "HR updated department details for {$department->department_name}",
+            description: "Admin updated department details for {$department->department_name}",
             actor: $request->user(),
             ipAddress: $request->ip()
         );
@@ -84,7 +102,7 @@ class DepartmentController extends Controller
             $department->update(['is_active' => false]);
             $this->auditTrailService->logUserAction(
                 action: 'Deactivate Department',
-                description: "HR deactivated department {$deptName}; its documents and history are kept.",
+                description: "Admin deactivated department {$deptName}; its documents and history are kept.",
                 actor: $request->user(),
                 ipAddress: $request->ip()
             );
@@ -96,7 +114,7 @@ class DepartmentController extends Controller
 
         $this->auditTrailService->logUserAction(
             action: 'Delete Department',
-            description: "HR permanently deleted department {$deptName}",
+            description: "Admin permanently deleted department {$deptName}",
             actor: $request->user(),
             ipAddress: $request->ip()
         );

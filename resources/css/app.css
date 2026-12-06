@@ -314,6 +314,14 @@
     background: #94a3b8;
 }
 
+/* Scrolls sideways without showing a scrollbar (tab bars) */
+.no-scrollbar {
+    scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+    display: none;
+}
+
 /* ── Unified Design System Typography (All Roles & Modules) ─────── */
 /* Page headers → 20px, bold */
 .tng-page-header {

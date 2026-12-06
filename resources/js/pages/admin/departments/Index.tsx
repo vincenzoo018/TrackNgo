@@ -19,7 +19,7 @@ type Department = {
 
 type Props = {
     dbDepartments: Department[];
-    dbUsers: any[];
+    dbUsers: { id: number; name: string; email: string }[];
 };
 
 export default function DepartmentIndex({ dbDepartments, dbUsers }: Props) {
@@ -42,7 +42,7 @@ export default function DepartmentIndex({ dbDepartments, dbUsers }: Props) {
 
     const handleDelete = (id: number) => {
         if (confirm('Are you sure you want to delete this department?')) {
-            router.delete(`/hr/departments/${id}`, {
+            router.delete(`/admin/departments/${id}`, {
                 onError: (errors) => {
                     if (errors.error) {
                         alert(errors.error);
@@ -169,8 +169,10 @@ export default function DepartmentIndex({ dbDepartments, dbUsers }: Props) {
                 </div>
             </div>
 
-            <DepartmentFormModal 
-                isOpen={isAddModalOpen || editingDept !== null} 
+            {/* Keyed so the form starts from the department being edited (useForm keeps its first values) */}
+            <DepartmentFormModal
+                key={editingDept ? `edit-${editingDept.department_id}` : 'new'}
+                isOpen={isAddModalOpen || editingDept !== null}
                 onClose={() => {
                     setIsAddModalOpen(false);
                     setEditingDept(null);
