@@ -9,6 +9,7 @@ import {
     MessageSquare,
     BarChart3,
     Users,
+    Building2,
     FileCode2,
     Settings2,
 } from 'lucide-react';
@@ -27,6 +28,8 @@ export const adminNav: NavItem[] = [
     // One Reports page ("Compliance Reports" opened the very same page and was removed from the menu)
     { title: 'Reports', href: '/admin/reports', icon: BarChart3 },
     { title: 'User Accounts', href: '/admin/users', icon: Users },
+    // Offices: created and managed by the Admin only (HR assigns employees to them)
+    { title: 'Departments', href: '/admin/departments', icon: Building2 },
     { title: 'Document Templates', href: '/admin/templates', icon: FileCode2 },
     // Document types (Citizen's Charter days) and the Holiday Calendar
     { title: 'System Configuration', href: '/admin/system', icon: Settings2 },

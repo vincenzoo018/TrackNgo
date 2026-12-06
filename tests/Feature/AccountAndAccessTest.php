@@ -280,8 +280,37 @@ class AccountAndAccessTest extends TestCase
         // An office with documents is deactivated, not deleted
         $this->clerk->forceFill(['department_id' => null])->save();
         $this->engineer->forceFill(['department_id' => null])->save();
-        $this->actingAs($this->hr)->delete("/hr/departments/{$this->engineering->department_id}")->assertSessionHasNoErrors();
+        $this->actingAs($this->admin)->delete("/admin/departments/{$this->engineering->department_id}")->assertSessionHasNoErrors();
         $this->assertDatabaseHas('departments', ['department_id' => $this->engineering->department_id, 'is_active' => false]);
+    }
+
+    public function test_only_the_admin_creates_and_manages_departments(): void
+    {
+        $office = ['department_name' => 'City Tourism Office', 'code' => 'CTO', 'is_active' => true];
+
+        // HR adds employees, not offices: the old HR department routes are gone
+        $this->actingAs($this->hr)->get('/hr/departments')->assertNotFound();
+        $this->actingAs($this->hr)->post('/hr/departments', $office)->assertNotFound();
+        $this->actingAs($this->hr)->put("/hr/departments/{$this->engineering->department_id}", ['department_name' => 'Renamed'] + $office)->assertNotFound();
+        $this->actingAs($this->hr)->delete("/hr/departments/{$this->engineering->department_id}")->assertNotFound();
+        // ...and the Admin's are closed to HR
+        $this->actingAs($this->hr)->post('/admin/departments', $office)->assertRedirect('/hr');
+        $this->assertDatabaseMissing('departments', ['department_name' => 'City Tourism Office']);
+        $this->assertDatabaseHas('departments', ['department_id' => $this->engineering->department_id, 'department_name' => "City Engineer's Office"]);
+
+        // The Admin creates and edits them
+        $this->actingAs($this->admin)->get('/admin/departments')->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->component('admin/departments/Index')
+                ->has('dbDepartments')
+                ->where('dbUsers.0', fn ($user) => array_keys(collect($user)->all()) === ['id', 'name', 'email']));
+        $this->actingAs($this->admin)->post('/admin/departments', $office)->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('departments', ['department_name' => 'City Tourism Office', 'code' => 'CTO']);
+        $this->assertTrue(AuditTrail::where('action', 'Create Department')->exists());
+
+        $this->actingAs($this->admin)->put("/admin/departments/{$this->engineering->department_id}", [
+            'department_name' => "City Engineering Office", 'code' => 'CEO', 'head_id' => $this->engineer->id, 'is_active' => true,
+        ])->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('departments', ['department_id' => $this->engineering->department_id, 'department_name' => 'City Engineering Office', 'head_id' => $this->engineer->id]);
     }
 
     // ── Files and visibility ─────────────────────────────────────────────────────────────────────────

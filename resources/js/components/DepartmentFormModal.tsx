@@ -37,13 +37,13 @@ export default function DepartmentFormModal({ isOpen, onClose, users, department
         e.preventDefault();
         
         if (isEditing) {
-            put(`/hr/departments/${department.department_id}`, {
+            put(`/admin/departments/${department.department_id}`, {
                 onSuccess: () => {
                     handleClose();
                 }
             });
         } else {
-            post('/hr/departments', {
+            post('/admin/departments', {
                 onSuccess: () => {
                     handleClose();
                 }

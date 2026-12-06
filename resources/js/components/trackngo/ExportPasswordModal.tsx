@@ -190,7 +190,7 @@ export function ExportPasswordModal({ isOpen, onClose, documentId, attachmentId,
                                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                                 <span>
                                     {error}{' '}
-                                    <Link href="/profile#document-pin" className="font-semibold text-[#0066cc] underline">Set it in Profile Settings</Link>
+                                    <Link href="/profile?tab=pin" className="font-semibold text-[#0066cc] underline">Set it in Profile Settings</Link>
                                 </span>
                             </div>
                         )}

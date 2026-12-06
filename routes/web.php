@@ -181,6 +181,12 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::delete('/users/{id}', [\App\Http\Controllers\Admin\UserController::class, 'destroy'])->name('admin.users.destroy');
         Route::post('/users/{id}/override-role', [\App\Http\Controllers\Admin\UserController::class, 'overrideRole'])->name('admin.users.overrideRole');
 
+        // Departments (offices): created and managed by the Admin only
+        Route::get('/departments', [\App\Http\Controllers\Admin\DepartmentController::class, 'index'])->name('admin.departments.index');
+        Route::post('/departments', [\App\Http\Controllers\Admin\DepartmentController::class, 'store'])->name('admin.departments.store');
+        Route::put('/departments/{department}', [\App\Http\Controllers\Admin\DepartmentController::class, 'update'])->name('admin.departments.update');
+        Route::delete('/departments/{department}', [\App\Http\Controllers\Admin\DepartmentController::class, 'destroy'])->name('admin.departments.destroy');
+
         // Admin Overrides. There is no delete: documents are official records and nobody deletes them, not even the
         // Admin (the Delete button and DELETE /admin/documents/{id} were removed in Dec 2026)
         Route::post('/documents/{id}/override', function (\Illuminate\Http\Request $request, $id) {
@@ -338,11 +344,7 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::redirect('/users', '/hr/employees')->name('hr.users.index');
         Route::put('/users/{id}', [\App\Http\Controllers\Admin\UserController::class, 'update'])->name('hr.users.update');
         Route::post('/users/{id}/override-role', [\App\Http\Controllers\Admin\UserController::class, 'overrideRole'])->name('hr.users.overrideRole');
-        
-        Route::get('/departments', [\App\Http\Controllers\HR\DepartmentController::class, 'index'])->name('hr.departments.index');
-        Route::post('/departments', [\App\Http\Controllers\HR\DepartmentController::class, 'store'])->name('hr.departments.store');
-        Route::put('/departments/{department}', [\App\Http\Controllers\HR\DepartmentController::class, 'update'])->name('hr.departments.update');
-        Route::delete('/departments/{department}', [\App\Http\Controllers\HR\DepartmentController::class, 'destroy'])->name('hr.departments.destroy');
+        // Departments are created and managed by the Admin only (/admin/departments); HR assigns employees to them
 
         // Leave Management (approving a head's leave can designate the Officer-in-Charge)
         Route::get('/leave', [\App\Http\Controllers\HR\LeaveController::class, 'index']);

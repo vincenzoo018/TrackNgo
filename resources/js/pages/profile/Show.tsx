@@ -1,18 +1,21 @@
 import { Head, useForm, usePage } from '@inertiajs/react';
-import { User, Mail, Building, KeyRound, Save, CheckCircle2, History, X, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { User, Mail, Phone, Building, KeyRound, Save, CheckCircle2, History, X, ShieldCheck, AlertTriangle, Lock } from 'lucide-react';
+import { useState } from 'react';
 import { DocumentPinFields, PIN_RULES_HINT, PinInput } from '@/components/trackngo/DocumentPinFields';
-import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
-import { ROLE_LABELS } from '@/types/trackngo';
-import type { UserRole } from '@/types/trackngo';
-import { MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
-import { cn } from '@/lib/utils';
 import { ContactVerifier, VERIFY_FIRST, needsVerification } from '@/components/trackngo/ContactVerifier';
 import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
-import { useState } from 'react';
-import { CollapsiblePanel } from '@/components/trackngo/CollapsiblePanel';
+import TabNavigation from '@/components/trackngo/TabNavigation';
+import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
+import { MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
+import { cn } from '@/lib/utils';
+import { ROLE_LABELS } from '@/types/trackngo';
+import type { UserRole } from '@/types/trackngo';
 
-const fieldClass = 'w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20';
-const labelClass = 'mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]';
+const fieldClass = 'w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-3.5 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20';
+const labelClass = 'mb-1.5 block text-sm font-medium text-[var(--tng-slate-700)]';
+const errorClass = 'mt-1 text-xs font-medium text-red-600';
+const primaryButton = 'inline-flex items-center gap-2 rounded-lg bg-[var(--tng-blue-600)] px-4 py-2 text-sm font-medium text-white shadow-xs transition-colors hover:bg-[var(--tng-blue-700)] disabled:cursor-not-allowed disabled:opacity-60';
+const secondaryButton = 'inline-flex items-center gap-2 rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm font-medium text-[var(--tng-slate-700)] transition-colors hover:bg-[var(--tng-slate-50)] disabled:cursor-not-allowed disabled:opacity-50';
 
 // ── Role avatar colors ──────────────────────────────────────────────
 const ROLE_COLORS: Record<string, string> = {
@@ -24,25 +27,74 @@ const ROLE_COLORS: Record<string, string> = {
     hr: 'bg-teal-600',
 };
 
+type ProfileTab = 'info' | 'password' | 'pin' | 'activity';
+const TABS: ProfileTab[] = ['info', 'password', 'pin', 'activity'];
+
+/** "Saved." beside a form's button, shown for a moment after a successful save */
+function Saved({ show, children }: { show: boolean; children: React.ReactNode }) {
+    if (!show) {
+        return null;
+    }
+
+    return (
+        <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-600 animate-in fade-in">
+            <CheckCircle2 className="h-4 w-4" />
+            {children}
+        </p>
+    );
+}
+
+/** A field HR or the Administrator assigns: shown, never edited here */
+function LockedField({ label, value }: { label: string; value: string }) {
+    return (
+        <div>
+            <span className={labelClass}>{label}</span>
+            <p
+                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--tng-slate-200)] bg-[var(--tng-slate-50)] px-3.5 py-2 text-sm text-[var(--tng-slate-700)]"
+                title="Assigned by HR or the Administrator"
+            >
+                <span className="truncate">{value}</span>
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--tng-slate-400)]" aria-label="Assigned by HR or the Administrator" />
+            </p>
+        </div>
+    );
+}
+
 export default function ProfileShow() {
     const { props } = usePage<any>();
     const user = props.user;
     const recentActivity = props.recentActivity || [];
-    
-    const roleKey = user.role?.role_name?.toLowerCase().replace(' ', '_') || props.auth.user.role;
-    const userRole = roleKey as UserRole;
-    
+
+    // The server's role key (admin, receiving, department_head, …)
+    const userRole = (props.auth?.user?.role ?? 'receiving') as UserRole;
+
     // Ensure we handle case where user structure varies
     const firstName = user.first_name || user.name?.split(' ')[0] || '';
     const lastName = user.last_name || user.name?.split(' ').slice(1).join(' ') || '';
     const middleName = user.middle_name || '';
+    const fullName = [firstName, middleName, lastName].filter(Boolean).join(' ') || user.name || '';
 
-    const roleLabel = ROLE_LABELS[userRole] ?? user.role?.role_name ?? 'User';
+    const roleName = user.role?.role_name ?? ROLE_LABELS[userRole] ?? 'User';
     const deptName = user.department?.department_name ?? 'Not Assigned';
 
     // Document PIN asked before downloads / exports
     const documentPin = props.documentPin || { required: false, is_set: false, updated_at: null };
     const pinMissing = documentPin.required && !documentPin.is_set;
+
+    // Opens on ?tab=… (or the old #document-pin link); a missing PIN opens its tab first
+    const [tab, setTab] = useState<ProfileTab>(() => {
+        if (typeof window !== 'undefined') {
+            const requested = new URLSearchParams(window.location.search).get('tab') as ProfileTab | null;
+            if (requested && TABS.includes(requested)) {
+                return requested;
+            }
+            if (window.location.hash === '#document-pin') {
+                return 'pin';
+            }
+        }
+
+        return pinMissing ? 'pin' : 'info';
+    });
 
     // Form for Profile Info (department and role are assigned by HR / the Administrator, not here)
     const profileForm = useForm({
@@ -73,6 +125,11 @@ export default function ProfileShow() {
         profileForm.put('/profile', {
             preserveScroll: true,
         });
+    };
+
+    const cancelProfile = () => {
+        profileForm.reset();
+        profileForm.clearErrors();
     };
 
     // Form for Password Update
@@ -115,375 +172,285 @@ export default function ProfileShow() {
         >
             <Head title="My Profile — TrackNGo Mati" />
 
-            <div className="relative min-h-[calc(100vh-8.5rem)] pb-24">
-                <div className="mx-auto max-w-5xl space-y-8 p-4 lg:p-6">
-                    <div>
-                        <h1 className="text-xl font-bold text-[var(--tng-slate-900)]">
-                            My Profile
-                        </h1>
-                        <p className="mt-1 text-sm text-[var(--tng-slate-500)]">
-                            Manage your personal information, security settings, and view recent activity.
-                        </p>
+            <div className="mx-auto max-w-6xl space-y-5">
+                <h1 className="text-[20px] font-bold text-[var(--tng-slate-900)]">My Profile</h1>
+
+                {/* Who is signed in, in one row */}
+                <section className="flex flex-col gap-4 rounded-xl border border-[var(--tng-slate-200)] bg-white p-5 shadow-xs sm:flex-row sm:items-center">
+                    <div
+                        className={cn(
+                            'flex h-16 w-16 shrink-0 items-center justify-center rounded-full text-2xl font-bold text-white',
+                            ROLE_COLORS[userRole] ?? 'bg-[var(--tng-blue-600)]',
+                        )}
+                        aria-hidden="true"
+                    >
+                        {(firstName.charAt(0) || user.name?.charAt(0) || 'U').toUpperCase()}
                     </div>
 
-                    {pinMissing && (
-                        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-5 py-4">
-                            <p className="flex items-start gap-2 text-sm text-amber-900">
-                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                                <span><span className="font-semibold">Set your document PIN.</span> You cannot download or export documents until you do.</span>
-                            </p>
-                            <a href="#document-pin" className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700">
-                                Set Document PIN
-                            </a>
+                    <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="truncate text-lg font-semibold text-[var(--tng-slate-900)]">{fullName}</h2>
+                            <span className="rounded-full bg-[var(--tng-blue-50)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tng-blue-700)]">
+                                {roleName}
+                            </span>
                         </div>
-                    )}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-[var(--tng-slate-600)]">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                                <Building className="h-4 w-4 shrink-0 text-[var(--tng-slate-400)]" />
+                                <span className="truncate">{deptName}</span>
+                            </span>
+                            <span className="flex min-w-0 items-center gap-1.5">
+                                <Mail className="h-4 w-4 shrink-0 text-[var(--tng-slate-400)]" />
+                                <span className="truncate">{user.email}</span>
+                            </span>
+                            {user.mobile_number && (
+                                <span className="flex items-center gap-1.5">
+                                    <Phone className="h-4 w-4 shrink-0 text-[var(--tng-slate-400)]" />
+                                    {user.mobile_number}
+                                </span>
+                            )}
+                        </div>
+                    </div>
 
-                    <div className="grid grid-cols-1 gap-8 md:grid-cols-3">
-                        
-                        {/* Left Column: Avatar & Summary */}
-                        <div className="md:col-span-1 space-y-6">
-                            <div className="rounded-xl border border-[var(--tng-slate-200)] bg-white overflow-hidden text-center shadow-sm">
-                                <div className="h-24 bg-[var(--tng-slate-100)]" />
-                                <div className="relative -mt-12 mb-4 flex justify-center">
-                                    <div className={cn(
-                                        'flex h-24 w-24 items-center justify-center rounded-full text-3xl font-bold text-white border-4 border-white shadow-sm',
-                                        ROLE_COLORS[userRole] ?? 'bg-[var(--tng-blue-600)]',
-                                    )}>
-                                        {(firstName.charAt(0) || user.name?.charAt(0) || 'U').toUpperCase()}
-                                    </div>
+                    {(documentPin.required || documentPin.is_set) && (
+                        <button
+                            type="button"
+                            onClick={() => setTab('pin')}
+                            className={cn(
+                                'inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border px-3 py-1 text-xs font-semibold transition-colors sm:self-center',
+                                documentPin.is_set
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                    : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100',
+                            )}
+                        >
+                            {documentPin.is_set ? <ShieldCheck className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
+                            {documentPin.is_set ? 'Document PIN set' : 'Document PIN not set'}
+                        </button>
+                    )}
+                </section>
+
+                <TabNavigation<ProfileTab>
+                    tabs={[
+                        { id: 'info', label: 'Personal Information', icon: <User /> },
+                        { id: 'password', label: 'Password', icon: <KeyRound /> },
+                        { id: 'pin', label: 'Document PIN', icon: <ShieldCheck /> },
+                        { id: 'activity', label: 'Recent Activity', icon: <History /> },
+                    ]}
+                    activeTab={tab}
+                    onChange={setTab}
+                    ariaLabel="Profile sections"
+                />
+
+                <div className={cn(
+                    'tng-snap rounded-xl border border-[var(--tng-slate-200)] bg-white shadow-xs',
+                    // The activity table runs edge to edge; the forms get padding
+                    tab === 'activity' && recentActivity.length > 0 ? 'overflow-hidden' : 'p-5 sm:p-6',
+                )}>
+                    {/* Personal Information */}
+                    {tab === 'info' && (
+                        <form onSubmit={updateProfile} className="space-y-5">
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                                <div>
+                                    <label htmlFor="first_name" className={labelClass}>First Name</label>
+                                    <input id="first_name" type="text" value={profileForm.data.first_name} onChange={(e) => profileForm.setData('first_name', e.target.value)} className={fieldClass} />
+                                    {profileForm.errors.first_name && <p className={errorClass}>{profileForm.errors.first_name}</p>}
                                 </div>
-                                <div className="px-6 pb-6">
-                                    <h2 className="text-lg font-semibold text-[var(--tng-slate-900)]">
-                                        {profileForm.data.first_name} {profileForm.data.last_name}
-                                    </h2>
-                                    <p className="text-sm font-medium text-[var(--tng-slate-500)] mb-4">{roleLabel}</p>
-                                    
-                                    <div className="space-y-3 text-left">
-                                        <div className="flex items-center gap-3 text-sm text-[var(--tng-slate-700)]">
-                                            <Building className="h-4 w-4 text-[var(--tng-slate-400)] shrink-0" />
-                                            <span className="truncate">{deptName}</span>
-                                        </div>
-                                    </div>
+                                <div>
+                                    <label htmlFor="middle_name" className={labelClass}>Middle Name</label>
+                                    <input id="middle_name" type="text" value={profileForm.data.middle_name} onChange={(e) => profileForm.setData('middle_name', e.target.value)} className={fieldClass} />
+                                    {profileForm.errors.middle_name && <p className={errorClass}>{profileForm.errors.middle_name}</p>}
+                                </div>
+                                <div>
+                                    <label htmlFor="last_name" className={labelClass}>Last Name</label>
+                                    <input id="last_name" type="text" value={profileForm.data.last_name} onChange={(e) => profileForm.setData('last_name', e.target.value)} className={fieldClass} />
+                                    {profileForm.errors.last_name && <p className={errorClass}>{profileForm.errors.last_name}</p>}
                                 </div>
                             </div>
-                        </div>
 
-                        {/* Right Column: Edit Forms & Activity */}
-                        <div className="md:col-span-2 space-y-8">
-                            
-                            {/* Personal Information */}
-                            <form id="profile-form" onSubmit={updateProfile} className="space-y-6 rounded-xl border border-[var(--tng-slate-200)] bg-white p-6 shadow-sm">
-                                <h2 className="text-lg font-semibold text-[var(--tng-slate-900)] flex items-center gap-2">
-                                    <User className="h-5 w-5 text-[var(--tng-slate-500)]" />
-                                    Personal Information
-                                </h2>
-                                
-                                <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-                                    <div>
-                                        <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
-                                            First Name
-                                        </label>
-                                        <input
-                                            type="text"
-                                            value={profileForm.data.first_name}
-                                            onChange={(e) => profileForm.setData('first_name', e.target.value)}
-                                            className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
-                                        />
-                                        {profileForm.errors.first_name && <p className="mt-1 text-sm text-red-600">{profileForm.errors.first_name}</p>}
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                <div>
+                                    <label htmlFor="email" className={labelClass}>Email Address</label>
+                                    <div className="relative">
+                                        <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--tng-slate-400)]" />
+                                        <input id="email" type="email" value={profileForm.data.email} onChange={(e) => profileForm.setData('email', e.target.value)} className={cn(fieldClass, 'pl-9')} />
                                     </div>
-                                    <div>
-                                        <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
-                                            Last Name
-                                        </label>
+                                    {profileForm.errors.email && <p className={errorClass}>{profileForm.errors.email}</p>}
+                                    <ContactVerifier channel="email" value={profileForm.data.email ?? ''} savedValue={user.email} userId={user.id} verified={verified} onVerified={markVerified} />
+                                </div>
+                                <div>
+                                    <label htmlFor="mobile_number" className={labelClass}>
+                                        Contact Number <span className="text-red-500">*</span>
+                                    </label>
+                                    <div className="relative">
+                                        <Phone className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--tng-slate-400)]" />
                                         <input
-                                            type="text"
-                                            value={profileForm.data.last_name}
-                                            onChange={(e) => profileForm.setData('last_name', e.target.value)}
-                                            className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
-                                        />
-                                        {profileForm.errors.last_name && <p className="mt-1 text-sm text-red-600">{profileForm.errors.last_name}</p>}
-                                    </div>
-                                    <div>
-                                        <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
-                                            Middle Name
-                                        </label>
-                                        <input
-                                            type="text"
-                                            value={profileForm.data.middle_name}
-                                            onChange={(e) => profileForm.setData('middle_name', e.target.value)}
-                                            className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
-                                        />
-                                        {profileForm.errors.middle_name && <p className="mt-1 text-sm text-red-600">{profileForm.errors.middle_name}</p>}
-                                    </div>
-                                    <div className="md:col-span-2">
-                                        <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
-                                            Email Address
-                                        </label>
-                                        <div className="relative">
-                                            <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--tng-slate-400)]" />
-                                            <input
-                                                type="email"
-                                                value={profileForm.data.email}
-                                                onChange={(e) => profileForm.setData('email', e.target.value)}
-                                                className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white pl-10 pr-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
-                                            />
-                                        </div>
-                                        {profileForm.errors.email && <p className="mt-1 text-sm text-red-600">{profileForm.errors.email}</p>}
-                                        <ContactVerifier channel="email" value={profileForm.data.email ?? ''} savedValue={user.email} userId={user.id} verified={verified} onVerified={markVerified} />
-                                    </div>
-                                    <div className="md:col-span-2">
-                                        <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
-                                            Contact Number <span className="text-red-500">*</span>
-                                        </label>
-                                        <input
+                                            id="mobile_number"
                                             type="text"
                                             inputMode="numeric"
                                             maxLength={MOBILE_LENGTH}
                                             value={profileForm.data.mobile_number}
                                             // Digits only, at most 11: 09XXXXXXXXX
                                             onChange={(e) => profileForm.setData('mobile_number', mobileDigits(e.target.value))}
-                                            className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
+                                            className={cn(fieldClass, 'pl-9')}
                                             placeholder="09171234567"
                                         />
-                                        {profileForm.errors.mobile_number && <p className="mt-1 text-sm text-red-600">{profileForm.errors.mobile_number}</p>}
-                                        <ContactVerifier channel="mobile" value={profileForm.data.mobile_number} savedValue={user.mobile_number} userId={user.id} verified={verified} onVerified={markVerified} />
                                     </div>
-                                    {/* Assigned by HR / the Administrator: shown, never edited here */}
-                                    {[['Department', deptName], ['Role', user.role?.role_name ?? roleLabel]].map(([label, value]) => (
-                                        <div key={label}>
-                                            <span className={labelClass}>{label}</span>
-                                            <p className="rounded-lg border border-[var(--tng-slate-200)] bg-[var(--tng-slate-50)] px-4 py-2 text-sm text-[var(--tng-slate-700)]">{value}</p>
-                                        </div>
-                                    ))}
-                                    <p className="text-xs text-[var(--tng-slate-500)] md:col-span-2">
-                                        Your department and role are assigned by HR or the Administrator. Ask them if either needs to change.
-                                    </p>
+                                    {profileForm.errors.mobile_number && <p className={errorClass}>{profileForm.errors.mobile_number}</p>}
+                                    <ContactVerifier channel="mobile" value={profileForm.data.mobile_number} savedValue={user.mobile_number} userId={user.id} verified={verified} onVerified={markVerified} />
                                 </div>
-                            </form>
-
-                            {/* Account Settings */}
-                            <CollapsiblePanel 
-                                title={
-                                    <div className="flex items-center gap-2 text-lg font-semibold text-[var(--tng-slate-900)]">
-                                        <KeyRound className="h-5 w-5 text-[var(--tng-slate-500)]" />
-                                        Change Password
-                                    </div>
-                                } 
-                                defaultExpanded={false}
-                            >
-                                <form onSubmit={updatePassword} className="space-y-6">
-                                    <div>
-                                        <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
-                                            Current Password
-                                        </label>
-                                        <input
-                                            type="password"
-                                            value={passwordForm.data.current_password}
-                                            onChange={(e) => passwordForm.setData('current_password', e.target.value)}
-                                            className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
-                                        />
-                                        {passwordForm.errors.current_password && <p className="mt-1 text-sm text-red-600">{passwordForm.errors.current_password}</p>}
-                                    </div>
-
-                                    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
-                                        <div>
-                                            <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
-                                                New Password
-                                            </label>
-                                            <input
-                                                type="password"
-                                                value={passwordForm.data.password}
-                                                onChange={(e) => passwordForm.setData('password', e.target.value)}
-                                                className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
-                                            />
-                                            {passwordForm.errors.password && <p className="mt-1 text-sm text-red-600">{passwordForm.errors.password}</p>}
-                                        </div>
-
-                                        <div>
-                                            <label className="mb-1.5 block text-base font-medium text-[var(--tng-slate-700)]">
-                                                Confirm New Password
-                                            </label>
-                                            <input
-                                                type="password"
-                                                value={passwordForm.data.password_confirmation}
-                                                onChange={(e) => passwordForm.setData('password_confirmation', e.target.value)}
-                                                className="w-full rounded-lg border border-[var(--tng-slate-200)] bg-white px-4 py-2 text-sm text-[var(--tng-slate-900)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
-                                            />
-                                            {passwordForm.errors.password_confirmation && <p className="mt-1 text-sm text-red-600">{passwordForm.errors.password_confirmation}</p>}
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-4">
-                                        <button
-                                            type="submit"
-                                            disabled={passwordForm.processing}
-                                            className="flex items-center gap-2 rounded-lg bg-[var(--tng-blue-600)] px-6 py-2.5 text-base font-bold text-white transition-colors hover:bg-[var(--tng-blue-700)] disabled:opacity-70"
-                                        >
-                                            <Save className="h-4 w-4" />
-                                            Update Password
-                                        </button>
-
-                                        {passwordForm.recentlySuccessful && (
-                                            <p className="flex items-center gap-1.5 text-sm text-emerald-600 font-medium animate-in fade-in slide-in-from-left-2">
-                                                <CheckCircle2 className="h-4 w-4" />
-                                                Password updated.
-                                            </p>
-                                        )}
-                                    </div>
-                                </form>
-                            </CollapsiblePanel>
-
-                            {/* Document PIN: asked before any document is downloaded or exported */}
-                            <div id="document-pin" className="scroll-mt-6">
-                                <CollapsiblePanel
-                                    title={
-                                        <div className="flex items-center gap-2 text-lg font-semibold text-[var(--tng-slate-900)]">
-                                            <ShieldCheck className="h-5 w-5 text-[var(--tng-slate-500)]" />
-                                            Document PIN
-                                            <span className={cn('rounded-full px-2 py-0.5 text-xs font-semibold', documentPin.is_set ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800')}>
-                                                {documentPin.is_set ? 'Set' : 'Not set'}
-                                            </span>
-                                        </div>
-                                    }
-                                    defaultExpanded={pinMissing}
-                                >
-                                    <form onSubmit={updateDocumentPin} className="space-y-6">
-                                        <p className="text-sm text-[var(--tng-slate-600)]">
-                                            A 6-digit PIN, separate from your login password, asked every time you download or export a document.
-                                            {documentPin.updated_at && ` Last changed ${new Date(documentPin.updated_at).toLocaleString()}.`}
-                                        </p>
-
-                                        {documentPin.is_set ? (
-                                            <div>
-                                                <label className={labelClass}>Current Document PIN</label>
-                                                <PinInput
-                                                    value={pinForm.data.current_pin}
-                                                    onValueChange={(v) => pinForm.setData('current_pin', v)}
-                                                    autoComplete="off"
-                                                    aria-label="Current Document PIN"
-                                                    className={cn(fieldClass, 'sm:max-w-xs')}
-                                                />
-                                                {pinForm.errors.current_pin && <p className="mt-1 text-sm text-red-600">{pinForm.errors.current_pin}</p>}
-                                                <p className="mt-1 text-xs text-[var(--tng-slate-500)]">Forgot it? Ask HR or the Administrator to reset it.</p>
-                                            </div>
-                                        ) : (
-                                            <div>
-                                                <label className={labelClass}>Login Password</label>
-                                                <input
-                                                    type="password"
-                                                    autoComplete="current-password"
-                                                    value={pinForm.data.current_password}
-                                                    onChange={(e) => pinForm.setData('current_password', e.target.value)}
-                                                    className={cn(fieldClass, 'sm:max-w-xs')}
-                                                />
-                                                {pinForm.errors.current_password && <p className="mt-1 text-sm text-red-600">{pinForm.errors.current_password}</p>}
-                                            </div>
-                                        )}
-
-                                        <DocumentPinFields
-                                            label={documentPin.is_set ? 'New Document PIN' : 'Document PIN'}
-                                            pin={pinForm.data.pin}
-                                            confirmation={pinForm.data.pin_confirmation}
-                                            onPinChange={(v) => pinForm.setData('pin', v)}
-                                            onConfirmationChange={(v) => pinForm.setData('pin_confirmation', v)}
-                                            required
-                                            hint={PIN_RULES_HINT}
-                                            error={pinForm.errors.pin}
-                                            inputClassName={fieldClass}
-                                            labelClassName={labelClass}
-                                        />
-
-                                        <div className="flex items-center gap-4">
-                                            <button
-                                                type="submit"
-                                                disabled={pinForm.processing}
-                                                className="flex items-center gap-2 rounded-lg bg-[var(--tng-blue-600)] px-6 py-2.5 text-base font-bold text-white transition-colors hover:bg-[var(--tng-blue-700)] disabled:opacity-70"
-                                            >
-                                                <Save className="h-4 w-4" />
-                                                {documentPin.is_set ? 'Change Document PIN' : 'Set Document PIN'}
-                                            </button>
-                                            {pinForm.recentlySuccessful && (
-                                                <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-600 animate-in fade-in slide-in-from-left-2">
-                                                    <CheckCircle2 className="h-4 w-4" />
-                                                    Document PIN saved.
-                                                </p>
-                                            )}
-                                        </div>
-                                    </form>
-                                </CollapsiblePanel>
                             </div>
 
-                            {/* Activity Logs */}
-                            <CollapsiblePanel
-                                title={
-                                    <div className="flex items-center gap-2 text-lg font-semibold text-[var(--tng-slate-900)]">
-                                        <History className="h-5 w-5 text-[var(--tng-slate-500)]" />
-                                        Activity & Logs
-                                    </div>
-                                }
-                                defaultExpanded={true}
-                            >
-                                {recentActivity.length > 0 ? (
-                                    <div className="space-y-4">
-                                        {recentActivity.map((log: any) => (
-                                            <div key={log.id} className="flex items-start gap-3 rounded-lg border border-[var(--tng-slate-100)] bg-[var(--tng-slate-50)] p-4">
-                                                <div className="flex-1 min-w-0 text-sm">
-                                                    <p className="text-[var(--tng-slate-900)]">
-                                                        <span className="font-semibold text-[var(--tng-slate-700)] uppercase mr-1">{log.action}</span> 
-                                                        {log.document ? log.document.reference_number : ''}
-                                                    </p>
-                                                    {log.details && (
-                                                        <p className="text-[var(--tng-slate-500)] mt-1 truncate">{log.details}</p>
-                                                    )}
-                                                    <p className="text-xs text-[var(--tng-slate-400)] mt-2">
-                                                        {new Date(log.timestamp).toLocaleString()}
-                                                    </p>
-                                                </div>
-                                            </div>
-                                        ))}
+                            {/* Assigned by HR / the Administrator */}
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                <LockedField label="Department" value={deptName} />
+                                <LockedField label="Role" value={roleName} />
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--tng-slate-100)] pt-5">
+                                <div className="mr-auto">
+                                    <Saved show={profileForm.recentlySuccessful}>Profile saved.</Saved>
+                                </div>
+                                <button type="button" onClick={cancelProfile} disabled={profileForm.processing || !profileForm.isDirty} className={secondaryButton}>
+                                    <X className="h-4 w-4" />
+                                    Cancel
+                                </button>
+                                <button type="submit" disabled={profileForm.processing || !profileForm.isDirty} className={primaryButton}>
+                                    <Save className="h-4 w-4" />
+                                    Save Changes
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    {/* Change Password */}
+                    {tab === 'password' && (
+                        <form onSubmit={updatePassword} className="space-y-5">
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                                <div>
+                                    <label htmlFor="current_password" className={labelClass}>Current Password</label>
+                                    <input id="current_password" type="password" autoComplete="current-password" value={passwordForm.data.current_password} onChange={(e) => passwordForm.setData('current_password', e.target.value)} className={fieldClass} />
+                                    {passwordForm.errors.current_password && <p className={errorClass}>{passwordForm.errors.current_password}</p>}
+                                </div>
+                                <div>
+                                    <label htmlFor="password" className={labelClass}>New Password</label>
+                                    <input id="password" type="password" autoComplete="new-password" value={passwordForm.data.password} onChange={(e) => passwordForm.setData('password', e.target.value)} className={fieldClass} />
+                                    {passwordForm.errors.password && <p className={errorClass}>{passwordForm.errors.password}</p>}
+                                </div>
+                                <div>
+                                    <label htmlFor="password_confirmation" className={labelClass}>Confirm New Password</label>
+                                    <input id="password_confirmation" type="password" autoComplete="new-password" value={passwordForm.data.password_confirmation} onChange={(e) => passwordForm.setData('password_confirmation', e.target.value)} className={fieldClass} />
+                                    {passwordForm.errors.password_confirmation && <p className={errorClass}>{passwordForm.errors.password_confirmation}</p>}
+                                </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--tng-slate-100)] pt-5">
+                                <div className="mr-auto">
+                                    <Saved show={passwordForm.recentlySuccessful}>Password updated.</Saved>
+                                </div>
+                                <button type="submit" disabled={passwordForm.processing} className={primaryButton}>
+                                    <Save className="h-4 w-4" />
+                                    Update Password
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    {/* Document PIN: asked before any document is downloaded or exported */}
+                    {tab === 'pin' && (
+                        <form onSubmit={updateDocumentPin} className="space-y-5">
+                            <p className="text-sm text-[var(--tng-slate-600)]">
+                                Asked every time you download or export a document.
+                                {documentPin.updated_at && ` Last changed ${new Date(documentPin.updated_at).toLocaleString()}.`}
+                            </p>
+
+                            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                                {documentPin.is_set ? (
+                                    <div>
+                                        <label htmlFor="current_pin" className={labelClass}>Current Document PIN</label>
+                                        <PinInput
+                                            id="current_pin"
+                                            value={pinForm.data.current_pin}
+                                            onValueChange={(v) => pinForm.setData('current_pin', v)}
+                                            autoComplete="off"
+                                            aria-label="Current Document PIN"
+                                            className={fieldClass}
+                                        />
+                                        {pinForm.errors.current_pin
+                                            ? <p className={errorClass}>{pinForm.errors.current_pin}</p>
+                                            : <p className="mt-1 text-[12px] text-[var(--tng-slate-500)]">Forgot it? Ask HR or the Administrator to reset it.</p>}
                                     </div>
                                 ) : (
-                                    <p className="text-sm text-[var(--tng-slate-500)] py-4 text-center">
-                                        No recent activity found.
-                                    </p>
+                                    <div>
+                                        <label htmlFor="pin_login_password" className={labelClass}>Login Password</label>
+                                        <input
+                                            id="pin_login_password"
+                                            type="password"
+                                            autoComplete="current-password"
+                                            value={pinForm.data.current_password}
+                                            onChange={(e) => pinForm.setData('current_password', e.target.value)}
+                                            className={fieldClass}
+                                        />
+                                        {pinForm.errors.current_password && <p className={errorClass}>{pinForm.errors.current_password}</p>}
+                                    </div>
                                 )}
-                            </CollapsiblePanel>
-                        </div>
-                    </div>
-                </div>
-                
-                {/* Fixed Footer for Profile Edit */}
-                <div className="fixed bottom-0 left-0 right-0 z-40 border-t border-[var(--tng-slate-200)] bg-white/90 backdrop-blur-md lg:left-64 shadow-[0_-4px_6px_-1px_rgb(0,0,0,0.05)] transition-all duration-300">
-                    <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 lg:px-6">
-                        <div className="flex items-center gap-2">
-                            {profileForm.recentlySuccessful && (
-                                <p className="flex items-center gap-1.5 text-sm text-emerald-600 font-medium animate-in fade-in slide-in-from-left-2">
-                                    <CheckCircle2 className="h-4 w-4" />
-                                    Profile Saved
-                                </p>
-                            )}
-                        </div>
-                        <div className="flex items-center gap-3">
-                            <button
-                                type="button"
-                                onClick={() => profileForm.reset()}
-                                disabled={profileForm.processing}
-                                className="flex items-center gap-2 rounded-lg border border-[var(--tng-slate-200)] bg-white px-6 py-2.5 text-base font-bold text-[var(--tng-slate-700)] transition-colors hover:bg-[var(--tng-slate-50)] hover:text-[var(--tng-slate-900)] disabled:opacity-50"
-                            >
-                                <X className="h-4 w-4" />
-                                Cancel
-                            </button>
-                            <button
-                                type="submit"
-                                form="profile-form"
-                                disabled={profileForm.processing || !profileForm.isDirty}
-                                className="flex items-center gap-2 rounded-lg bg-[var(--tng-blue-600)] px-6 py-2.5 text-base font-bold text-white transition-colors hover:bg-[var(--tng-blue-700)] disabled:opacity-70 disabled:cursor-not-allowed shadow-sm"
-                            >
-                                <Save className="h-4 w-4" />
-                                Save Changes
-                            </button>
-                        </div>
-                    </div>
+
+                                <div className="md:col-span-2">
+                                    <DocumentPinFields
+                                        label={documentPin.is_set ? 'New Document PIN' : 'Document PIN'}
+                                        pin={pinForm.data.pin}
+                                        confirmation={pinForm.data.pin_confirmation}
+                                        onPinChange={(v) => pinForm.setData('pin', v)}
+                                        onConfirmationChange={(v) => pinForm.setData('pin_confirmation', v)}
+                                        required
+                                        hint={PIN_RULES_HINT}
+                                        error={pinForm.errors.pin}
+                                        inputClassName={fieldClass}
+                                        labelClassName="block text-sm font-medium text-[var(--tng-slate-700)]"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--tng-slate-100)] pt-5">
+                                <div className="mr-auto">
+                                    <Saved show={pinForm.recentlySuccessful}>Document PIN saved.</Saved>
+                                </div>
+                                <button type="submit" disabled={pinForm.processing} className={primaryButton}>
+                                    <Save className="h-4 w-4" />
+                                    {documentPin.is_set ? 'Change Document PIN' : 'Set Document PIN'}
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    {/* Recent Activity: the last 10 things this account did */}
+                    {tab === 'activity' && (
+                        recentActivity.length > 0 ? (
+                            <div className="overflow-x-auto">
+                                <table className="w-full border-collapse text-left text-[13px] text-slate-700">
+                                    <thead className="border-b border-[var(--tng-slate-200)] bg-[var(--tng-slate-50)]">
+                                        <tr>
+                                            <th className="px-4 py-3 text-[14px] font-normal text-slate-600 sm:pl-6">Date &amp; Time</th>
+                                            <th className="px-4 py-3 text-[14px] font-normal text-slate-600">Action</th>
+                                            <th className="px-4 py-3 text-[14px] font-normal text-slate-600">Document</th>
+                                            <th className="px-4 py-3 text-[14px] font-normal text-slate-600 sm:pr-6">Details</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-[var(--tng-slate-100)]">
+                                        {recentActivity.map((log: any) => (
+                                            <tr key={log.id} className="odd:bg-white even:bg-slate-50/75">
+                                                <td className="whitespace-nowrap px-4 py-3 text-slate-500 sm:pl-6">{new Date(log.timestamp).toLocaleString()}</td>
+                                                <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">{log.action}</td>
+                                                <td className="whitespace-nowrap px-4 py-3 font-mono text-[12px]">{log.document?.reference_number ?? '—'}</td>
+                                                <td className="max-w-md truncate px-4 py-3 text-slate-500 sm:pr-6" title={log.description ?? undefined}>{log.description || "—"}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ) : (
+                            <p className="py-6 text-center text-sm text-[var(--tng-slate-500)]">No recent activity.</p>
+                        )
+                    )}
                 </div>
             </div>
         </TrackngoLayout>
