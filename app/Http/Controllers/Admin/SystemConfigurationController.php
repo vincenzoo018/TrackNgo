@@ -49,30 +49,37 @@ class SystemConfigurationController extends Controller
                 // The .env master switches: while these keep a channel in simulation, the power switch alone sends nothing
                 'sms_simulating'    => app(SmsService::class)->simulating(),
                 'email_configured'  => app(EmailService::class)->configured(),
+                // New accounts' mobile number confirmed with an SMS code (off until the Semaphore sender name is approved)
+                'new_account_sms_code' => SystemSetting::newAccountSmsCodeOn(),
             ],
         ]);
     }
 
-    /** The power switch of document SMS or email notifications (credits and maintenance) */
+    /** Power switches: document SMS / email notifications, and the SMS code for new accounts' mobile numbers */
+    private const SWITCHES = [
+        'sms'                  => [SystemSetting::SMS_NOTIFICATIONS, 'SMS notifications', 'SMS Notifications'],
+        'email'                => [SystemSetting::EMAIL_NOTIFICATIONS, 'Email notifications', 'Email Notifications'],
+        'new_account_sms_code' => [SystemSetting::NEW_ACCOUNT_SMS_CODE, 'The SMS code for new accounts', 'New Account SMS Code'],
+    ];
+
     public function toggleNotifications(Request $request): RedirectResponse
     {
         $data = $request->validate([
-            'channel' => ['required', Rule::in(['sms', 'email'])],
+            'channel' => ['required', Rule::in(array_keys(self::SWITCHES))],
             'on'      => 'required|boolean',
         ]);
-        $key = $data['channel'] === 'sms' ? SystemSetting::SMS_NOTIFICATIONS : SystemSetting::EMAIL_NOTIFICATIONS;
-        $label = $data['channel'] === 'sms' ? 'SMS' : 'Email';
+        [$key, $label, $action] = self::SWITCHES[$data['channel']];
         $on = (bool) $data['on'];
         SystemSetting::put($key, $on ? '1' : '0', $request->user());
 
         $this->auditTrail->logUserAction(
-            "{$label} Notifications " . ($on ? 'On' : 'Off'),
-            "{$label} notifications switched " . ($on ? 'on' : 'off') . ' in System Configuration.',
+            "{$action} " . ($on ? 'On' : 'Off'),
+            "{$label} switched " . ($on ? 'on' : 'off') . ' in System Configuration.',
             $request->user(),
             $request->ip()
         );
 
-        return redirect()->back()->with('success', "{$label} notifications are now " . ($on ? 'on.' : 'off.'));
+        return redirect()->back()->with('success', "{$label} " . ($data['channel'] === 'new_account_sms_code' ? 'is' : 'are') . ' now ' . ($on ? 'on.' : 'off.'));
     }
 
     /** Working days an approved document may wait at Receiving before it is released automatically (0 = never) */

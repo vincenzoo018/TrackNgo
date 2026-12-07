@@ -239,6 +239,8 @@ class AutoReleaseAndVerificationTest extends TestCase
 
     public function test_hr_creates_an_account_only_after_both_codes_are_confirmed(): void
     {
+        // The SMS code for new accounts is on (the Administrator's switch, off until the sender name is approved)
+        SystemSetting::put(SystemSetting::NEW_ACCOUNT_SMS_CODE, '1');
         config(['services.sms.enabled' => true, 'services.sms.dry_run' => false]);
         $this->fakeOtpRoute();
         Mail::fake();
@@ -280,6 +282,74 @@ class AutoReleaseAndVerificationTest extends TestCase
 
         // A verification is used up by the save it allowed
         $this->assertSame(2, ContactVerification::whereNotNull('consumed_at')->count());
+    }
+
+    public function test_new_accounts_need_only_the_email_code_while_the_admin_switch_is_off(): void
+    {
+        // Off by default: Semaphore sends nothing until the sender name is approved
+        $this->assertFalse(SystemSetting::newAccountSmsCodeOn());
+        $this->actingAs($this->hr)->get('/hr/employees')->assertInertia(fn ($page) => $page->where('newAccountSmsCode', false));
+
+        // The email code is still asked; the mobile number's is not
+        $this->post('/hr/employees', $this->employee())
+            ->assertSessionHasErrors(['email' => 'Verify this email address with the code sent to it before saving.'])
+            ->assertSessionDoesntHaveErrors('mobile_number');
+        // The number must still be a real one
+        $this->withVerifiedContacts($this->hr, ['email' => 'pedro.cruz@example.test']);
+        $this->post('/hr/employees', $this->employee(['mobile_number' => '09171234567']))->assertSessionHasErrors('mobile_number');
+        $this->post('/hr/employees', $this->employee())->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('users', ['email' => 'pedro.cruz@example.test', 'mobile_number' => '09184729361']);
+
+        // The Administrator's Add User too
+        $this->actingAs($this->admin)->get('/admin/users')->assertInertia(fn ($page) => $page->where('newAccountSmsCode', false));
+        $this->post('/admin/users', $this->withVerifiedContacts($this->admin, ['email' => 'lito.ramos@example.test']) + [
+            'first_name' => 'Lito', 'last_name' => 'Ramos', 'password' => 'password123', 'department_id' => $this->office->department_id,
+            'role_id' => $this->head->role_id, 'mobile_number' => '09185550111', 'is_active' => 1,
+            'document_pin' => '480516', 'document_pin_confirmation' => '480516',
+        ])->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('users', ['email' => 'lito.ramos@example.test', 'mobile_number' => '09185550111']);
+        $this->assertSame(0, SmsNotification::where('notification_type', 'verification_code')->count());
+
+        // Only the Administrator turns it back on; then new accounts need the mobile code again
+        $this->actingAs($this->hr)->post('/admin/system/notifications', ['channel' => 'new_account_sms_code', 'on' => true])->assertRedirect('/hr');
+        $this->assertFalse(SystemSetting::newAccountSmsCodeOn());
+        $this->actingAs($this->admin)->post('/admin/system/notifications', ['channel' => 'new_account_sms_code', 'on' => true])->assertSessionHasNoErrors();
+        $this->assertTrue(SystemSetting::newAccountSmsCodeOn());
+        $this->assertTrue(AuditTrail::where('action', 'New Account SMS Code On')->exists());
+
+        $this->actingAs($this->hr)->post('/hr/employees', $this->withVerifiedContacts($this->hr, ['email' => 'rosa.lim@example.test']) + $this->employee([
+            'email' => 'rosa.lim@example.test', 'mobile_number' => '09185550222',
+        ]))->assertSessionHasErrors(['mobile_number' => 'Verify this mobile number with the code sent to it before saving.']);
+    }
+
+    public function test_account_names_are_saved_in_proper_case(): void
+    {
+        // HR's Add Employee
+        $this->actingAs($this->hr)->post('/hr/employees', $this->withVerifiedContacts($this->hr, $this->employee([
+            'first_name' => '  jUAN   carlos ', 'middle_name' => 'DE LOS santos', 'last_name' => 'dela cruz iii',
+        ])))->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('users', ['email' => 'pedro.cruz@example.test', 'first_name' => 'Juan Carlos', 'middle_name' => 'De Los Santos', 'last_name' => 'Dela Cruz III']);
+
+        // The Administrator's Add User: hyphens, apostrophes and ñ
+        $this->actingAs($this->admin)->post('/admin/users', $this->withVerifiedContacts($this->admin, [
+            'first_name' => 'MARIA-CLARA', 'last_name' => "o'brien-peña", 'email' => 'Maria.OBrien@Example.test', 'password' => 'password123',
+            'department_id' => $this->office->department_id, 'role_id' => $this->head->role_id, 'mobile_number' => '09185550333',
+            'is_active' => 1, 'document_pin' => '480516', 'document_pin_confirmation' => '480516',
+        ]))->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('users', ['email' => 'maria.obrien@example.test', 'first_name' => 'Maria-Clara', 'last_name' => "O'Brien-Peña"]);
+
+        // Edits (HR and Administrator) and My Profile; deliberate inner capitals are kept
+        $edit = fn (User $user, array $changes) => $changes + [
+            'first_name' => $user->first_name, 'last_name' => $user->last_name, 'email' => $user->email, 'department_id' => $user->department_id,
+            'role_id' => $user->role_id, 'mobile_number' => $user->mobile_number, 'is_active' => 1,
+        ];
+        $this->actingAs($this->hr)->put("/hr/employees/{$this->head->id}", $edit($this->head, ['first_name' => 'RICARDO', 'last_name' => 'McDonald']))->assertSessionHasNoErrors();
+        $this->assertSame(['Ricardo', 'McDonald'], [$this->head->refresh()->first_name, $this->head->last_name]);
+        $this->actingAs($this->admin)->put("/admin/users/{$this->clerk->id}", $edit($this->clerk, ['middle_name' => 'ma. theresa']))->assertSessionHasNoErrors();
+        $this->assertSame('Ma. Theresa', $this->clerk->refresh()->middle_name);
+        $this->actingAs($this->clerk)->put('/profile', ['first_name' => 'jose', 'last_name' => 'rizal jr.', 'email' => 'juan@example.test', 'mobile_number' => '09170000003'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(['Jose', 'Rizal Jr.'], [$this->clerk->refresh()->first_name, $this->clerk->last_name]);
     }
 
     public function test_codes_are_rate_limited_expire_and_lock_after_wrong_tries(): void

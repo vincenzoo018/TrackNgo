@@ -48,7 +48,8 @@ class ProfileController extends Controller
     public function update(Request $request)
     {
         $user = $request->user();
-        $request->merge([
+        // Names in proper case ("jUAN dela CRUZ" → "Juan Dela Cruz"), as on the HR / Administrator account forms
+        $request->merge(\App\Support\PersonName::formatFields($request->all()) + [
             'mobile_number' => \App\Support\PhilippineMobile::normalizeInput($request->input('mobile_number')),
             'email'         => \App\Support\EmailAddress::normalizeInput($request->input('email')),
         ]);

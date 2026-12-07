@@ -25,9 +25,11 @@ type Props = {
     dbEmployees: Employee[];
     dbDepartments: any[];
     dbRoles: any[];
+    /** Whether Add Employee asks for the mobile number's SMS code (System Configuration switch) */
+    newAccountSmsCode?: boolean;
 };
 
-export default function EmployeeIndex({ dbEmployees, dbDepartments = [], dbRoles = [] }: Props) {
+export default function EmployeeIndex({ dbEmployees, dbDepartments = [], dbRoles = [], newAccountSmsCode = true }: Props) {
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [activeTab, setActiveTab] = useState<'all' | 'active' | 'inactive'>('all');
@@ -279,6 +281,7 @@ export default function EmployeeIndex({ dbEmployees, dbDepartments = [], dbRoles
                 onClose={() => setIsAddModalOpen(false)}
                 departments={dbDepartments}
                 roles={dbRoles}
+                newAccountSmsCode={newAccountSmsCode}
             />
         </TrackngoLayout>
     );

@@ -41,7 +41,7 @@ import type { ContactVerificationProps } from '@/components/EmployeeFormFields';
 import { ContactVerifier, VERIFY_FIRST, needsVerification } from '@/components/trackngo/ContactVerifier';
 import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
 import { DocumentPinFields, PIN_RULES_HINT } from '@/components/trackngo/DocumentPinFields';
-import { MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
+import { MOBILE_LENGTH, finishedName, mobileDigits, typedEmail, typedName } from '@/lib/form-rules';
 import TablePagination from '@/components/trackngo/TablePagination';
 import TabNavigation, { TabItem } from '@/components/trackngo/TabNavigation';
 import { StatCard } from '@/components/trackngo/StatCard';
@@ -79,9 +79,11 @@ type Props = {
     dbDepartments: DepartmentItem[];
     dbRoles: RoleItem[];
     userRole?: 'admin' | 'hr';
+    /** Whether Add User asks for the mobile number's SMS code (System Configuration switch) */
+    newAccountSmsCode?: boolean;
 };
 
-export default function UserAccounts({ dbUsers = [], dbDepartments = [], dbRoles = [], userRole }: Props) {
+export default function UserAccounts({ dbUsers = [], dbDepartments = [], dbRoles = [], userRole, newAccountSmsCode = true }: Props) {
     const { props, url } = usePage<any>();
     const currentUserId = props.auth?.user?.id;
     const authRole = (props.auth?.user?.role?.role_name || '').toLowerCase();
@@ -533,6 +535,7 @@ export default function UserAccounts({ dbUsers = [], dbDepartments = [], dbRoles
                     onClose={() => setIsCreateModalOpen(false)}
                     departments={dbDepartments}
                     roles={dbRoles}
+                    smsCodeRequired={newAccountSmsCode}
                 />
             )}
 
@@ -639,6 +642,11 @@ function UserAccountFields({
     const inputClass = `w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none transition-all${placeholderClass} focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15`;
     const selectClass = 'w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15';
     const example = (text: string) => (copy.examples ? text : undefined);
+    // Leaving a name box puts the name in proper case ("jUAN dela CRUZ" → "Juan Dela Cruz")
+    const tidyName = (field: 'first_name' | 'middle_name' | 'last_name') => (e: React.FocusEvent<HTMLInputElement>) => {
+        const name = finishedName(e.target);
+        if (name !== data[field]) setData(field, name);
+    };
 
     return (
         <div className="space-y-6">
@@ -649,8 +657,10 @@ function UserAccountFields({
                         <input
                             type="text"
                             required
+                            autoCapitalize="words"
                             value={data.first_name}
-                            onChange={(e) => setData('first_name', e.target.value)}
+                            onChange={(e) => setData('first_name', typedName(e.target))}
+                            onBlur={tidyName('first_name')}
                             placeholder={example('e.g. Juan')}
                             className={inputClass}
                         />
@@ -659,8 +669,10 @@ function UserAccountFields({
                     <ModalField label="Middle Name" error={errors.middle_name}>
                         <input
                             type="text"
+                            autoCapitalize="words"
                             value={data.middle_name}
-                            onChange={(e) => setData('middle_name', e.target.value)}
+                            onChange={(e) => setData('middle_name', typedName(e.target))}
+                            onBlur={tidyName('middle_name')}
                             placeholder={example('e.g. Santos')}
                             className={inputClass}
                         />
@@ -670,8 +682,10 @@ function UserAccountFields({
                         <input
                             type="text"
                             required
+                            autoCapitalize="words"
                             value={data.last_name}
-                            onChange={(e) => setData('last_name', e.target.value)}
+                            onChange={(e) => setData('last_name', typedName(e.target))}
+                            onBlur={tidyName('last_name')}
                             placeholder={example('e.g. Dela Cruz')}
                             className={inputClass}
                         />
@@ -686,8 +700,10 @@ function UserAccountFields({
                         <input
                             type="email"
                             required
+                            autoCapitalize="none"
+                            spellCheck={false}
                             value={data.email}
-                            onChange={(e) => setData('email', e.target.value)}
+                            onChange={(e) => setData('email', typedEmail(e.target))}
                             placeholder={example('staff@maticity.gov.ph')}
                             className={inputClass}
                         />
@@ -809,14 +825,16 @@ function UserAccountFields({
                             placeholder="09171234567"
                             className={inputClass}
                         />
-                        <ContactVerifier
-                            channel="mobile"
-                            value={data.mobile_number}
-                            savedValue={verification.savedMobile}
-                            userId={verification.userId}
-                            verified={verification.verified}
-                            onVerified={verification.onVerified}
-                        />
+                        {verification.mobileCodeRequired !== false && (
+                            <ContactVerifier
+                                channel="mobile"
+                                value={data.mobile_number}
+                                savedValue={verification.savedMobile}
+                                userId={verification.userId}
+                                verified={verification.verified}
+                                onVerified={verification.onVerified}
+                            />
+                        )}
                     </ModalField>
 
                     <ModalField label="Account Status" required>
@@ -843,11 +861,14 @@ function CreateUserModal({
     onClose,
     departments,
     roles,
+    smsCodeRequired,
 }: {
     isOpen: boolean;
     onClose: () => void;
     departments: DepartmentItem[];
     roles: RoleItem[];
+    /** Whether the mobile number needs its SMS code (the email always does) */
+    smsCodeRequired: boolean;
 }) {
     const { data, setData, post, processing, errors, reset, setError, clearErrors } = useForm({
         first_name: '',
@@ -875,7 +896,7 @@ function CreateUserModal({
         e.preventDefault();
         const unverified = {
             ...(needsVerification('email', data.email, null, verified) ? { email: VERIFY_FIRST.email } : {}),
-            ...(needsVerification('mobile', data.mobile_number, null, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
+            ...(smsCodeRequired && needsVerification('mobile', data.mobile_number, null, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
         };
         if (Object.keys(unverified).length > 0) {
             setError(unverified);
@@ -919,7 +940,7 @@ function CreateUserModal({
                 showPassword={showPassword}
                 setShowPassword={setShowPassword}
                 pinMode="register"
-                verification={{ verified, onVerified: markVerified }}
+                verification={{ verified, onVerified: markVerified, mobileCodeRequired: smsCodeRequired }}
                 copy={{
                     nameDescription: 'Enter the legal employee name for official records and audit trails.',
                     credentialsDescription: 'Authentication credentials used by the staff member to log in.',

@@ -6,7 +6,7 @@ import { ContactVerifier, VERIFY_FIRST, needsVerification } from '@/components/t
 import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
 import TabNavigation from '@/components/trackngo/TabNavigation';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
-import { MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
+import { MOBILE_LENGTH, finishedName, mobileDigits, typedEmail, typedName } from '@/lib/form-rules';
 import { cn } from '@/lib/utils';
 import { ROLE_LABELS } from '@/types/trackngo';
 import type { UserRole } from '@/types/trackngo';
@@ -125,6 +125,12 @@ export default function ProfileShow() {
         profileForm.put('/profile', {
             preserveScroll: true,
         });
+    };
+
+    // Leaving a name box puts the name in proper case ("jUAN dela CRUZ" → "Juan Dela Cruz")
+    const tidyName = (field: 'first_name' | 'middle_name' | 'last_name') => (e: React.FocusEvent<HTMLInputElement>) => {
+        const name = finishedName(e.target);
+        if (name !== profileForm.data[field]) profileForm.setData(field, name);
     };
 
     const cancelProfile = () => {
@@ -252,17 +258,17 @@ export default function ProfileShow() {
                             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                                 <div>
                                     <label htmlFor="first_name" className={labelClass}>First Name</label>
-                                    <input id="first_name" type="text" value={profileForm.data.first_name} onChange={(e) => profileForm.setData('first_name', e.target.value)} className={fieldClass} />
+                                    <input id="first_name" type="text" autoCapitalize="words" value={profileForm.data.first_name} onChange={(e) => profileForm.setData('first_name', typedName(e.target))} onBlur={tidyName('first_name')} className={fieldClass} />
                                     {profileForm.errors.first_name && <p className={errorClass}>{profileForm.errors.first_name}</p>}
                                 </div>
                                 <div>
                                     <label htmlFor="middle_name" className={labelClass}>Middle Name</label>
-                                    <input id="middle_name" type="text" value={profileForm.data.middle_name} onChange={(e) => profileForm.setData('middle_name', e.target.value)} className={fieldClass} />
+                                    <input id="middle_name" type="text" autoCapitalize="words" value={profileForm.data.middle_name} onChange={(e) => profileForm.setData('middle_name', typedName(e.target))} onBlur={tidyName('middle_name')} className={fieldClass} />
                                     {profileForm.errors.middle_name && <p className={errorClass}>{profileForm.errors.middle_name}</p>}
                                 </div>
                                 <div>
                                     <label htmlFor="last_name" className={labelClass}>Last Name</label>
-                                    <input id="last_name" type="text" value={profileForm.data.last_name} onChange={(e) => profileForm.setData('last_name', e.target.value)} className={fieldClass} />
+                                    <input id="last_name" type="text" autoCapitalize="words" value={profileForm.data.last_name} onChange={(e) => profileForm.setData('last_name', typedName(e.target))} onBlur={tidyName('last_name')} className={fieldClass} />
                                     {profileForm.errors.last_name && <p className={errorClass}>{profileForm.errors.last_name}</p>}
                                 </div>
                             </div>
@@ -272,7 +278,7 @@ export default function ProfileShow() {
                                     <label htmlFor="email" className={labelClass}>Email Address</label>
                                     <div className="relative">
                                         <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--tng-slate-400)]" />
-                                        <input id="email" type="email" value={profileForm.data.email} onChange={(e) => profileForm.setData('email', e.target.value)} className={cn(fieldClass, 'pl-9')} />
+                                        <input id="email" type="email" autoCapitalize="none" spellCheck={false} value={profileForm.data.email} onChange={(e) => profileForm.setData('email', typedEmail(e.target))} className={cn(fieldClass, 'pl-9')} />
                                     </div>
                                     {profileForm.errors.email && <p className={errorClass}>{profileForm.errors.email}</p>}
                                     <ContactVerifier channel="email" value={profileForm.data.email ?? ''} savedValue={user.email} userId={user.id} verified={verified} onVerified={markVerified} />

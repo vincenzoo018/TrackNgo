@@ -5,6 +5,7 @@ namespace App\Http\Requests;
 use App\Rules\PhilippineMobileNumber;
 use App\Services\User\DocumentPinService;
 use App\Support\EmailAddress;
+use App\Support\PersonName;
 use App\Support\PhilippineMobile;
 use Illuminate\Foundation\Http\FormRequest;
 
@@ -15,10 +16,13 @@ class StoreUserRequest extends FormRequest
         return auth()->check();
     }
 
-    /** 0917…, 63917… and +63917… are stored (and checked for duplicates) as one form, 0917…; emails trimmed, lower-case */
+    /**
+     * 0917…, 63917… and +63917… are stored (and checked for duplicates) as one form, 0917…; emails trimmed, lower-case;
+     * names in proper case ("jUAN dela CRUZ" → "Juan Dela Cruz")
+     */
     protected function prepareForValidation(): void
     {
-        $this->merge([
+        $this->merge(PersonName::formatFields($this->all()) + [
             'mobile_number' => PhilippineMobile::normalizeInput($this->input('mobile_number')),
             'email'         => EmailAddress::normalizeInput($this->input('email')),
         ]);

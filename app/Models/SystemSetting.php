@@ -21,10 +21,19 @@ class SystemSetting extends Model
     /** Working days an approved document may wait at Receiving before it is released automatically (0 = never) */
     public const AUTO_RELEASE_DAYS = 'auto_release_working_days';
 
+    /**
+     * Whether a NEW account's mobile number must be confirmed with an SMS code before it is saved (its email always
+     * is). Off by default since Dec 2026: Semaphore sends nothing until the sender name is approved, so account
+     * creation could not be demonstrated; the Administrator turns it on once the name is approved. Edits and My
+     * Profile always need the code for a changed number.
+     */
+    public const NEW_ACCOUNT_SMS_CODE = 'new_account_sms_code_on';
+
     public const DEFAULTS = [
-        self::SMS_NOTIFICATIONS   => '1',
-        self::EMAIL_NOTIFICATIONS => '1',
-        self::AUTO_RELEASE_DAYS   => '3',
+        self::SMS_NOTIFICATIONS    => '1',
+        self::EMAIL_NOTIFICATIONS  => '1',
+        self::AUTO_RELEASE_DAYS    => '3',
+        self::NEW_ACCOUNT_SMS_CODE => '0',
     ];
 
     public const MAX_AUTO_RELEASE_DAYS = 30;
@@ -59,6 +68,11 @@ class SystemSetting extends Model
     public static function emailOn(): bool
     {
         return self::isOn(self::EMAIL_NOTIFICATIONS);
+    }
+
+    public static function newAccountSmsCodeOn(): bool
+    {
+        return self::isOn(self::NEW_ACCOUNT_SMS_CODE);
     }
 
     public static function autoReleaseDays(): int

@@ -83,6 +83,70 @@ export function capitalizeWords(value: string): string {
     return value.replace(/(^|[\s.-])(\p{Ll})/gu, (_, before: string, letter: string) => before + letter.toUpperCase());
 }
 
+const ROMAN_NUMERAL = /^(ii|iii|iv|v|vi|vii|viii|ix|x)$/i;
+
+/** One part of a name word: first letter a capital, the rest small, unless typed with deliberate inner capitals */
+function properCasePart(part: string): string {
+    if (!part) {
+        return part;
+    }
+    const first = part.charAt(0);
+    const rest = part.slice(1);
+
+    if (first !== first.toLowerCase() && rest !== rest.toUpperCase() && /\p{Lu}/u.test(rest)) {
+        return part; // "McDonald", "DeLeon"
+    }
+
+    return first.toUpperCase() + rest.toLowerCase();
+}
+
+/**
+ * Account names in proper case: "jUAN  dela CRUZ iii" → "Juan Dela Cruz III". Trimmed, one space between words, every
+ * word (and part after a hyphen, apostrophe or period) capitalized with the rest in small letters; roman-numeral
+ * suffixes after the first word in capitals; deliberate inner capitals ("McDonald") kept. Mirrors App\Support\PersonName.
+ */
+export function formatPersonName(value: string): string {
+    const name = value.trim().replace(/\s+/g, ' ');
+    if (!name) {
+        return '';
+    }
+
+    return name
+        .split(' ')
+        .map((word, i) => (i > 0 && ROMAN_NUMERAL.test(word)
+            ? word.toUpperCase()
+            : word.split(/([-'’.])/).map(properCasePart).join('')))
+        .join(' ');
+}
+
+/** Emails are stored lower-case and have no spaces */
+export const formatEmail = (value: string) => value.replace(/\s+/g, '').toLowerCase();
+
+/**
+ * Rewrites a text box's value in place and returns it. Changing the box itself (caret kept where it was) means React
+ * then finds nothing to change, so the caret does not jump to the end while typing.
+ */
+function rewriteInput(input: HTMLInputElement, format: (value: string) => string): string {
+    const value = format(input.value);
+    if (value !== input.value) {
+        const focused = document.activeElement === input;
+        const shift = input.value.length - value.length;
+        const { selectionStart, selectionEnd } = input;
+        input.value = value;
+        if (focused && selectionStart !== null && selectionEnd !== null) {
+            input.setSelectionRange(Math.max(0, selectionStart - shift), Math.max(0, selectionEnd - shift));
+        }
+    }
+
+    return value;
+}
+
+/** Account name boxes: first letters become capitals while typing, the whole name is tidied on leaving the box */
+export const typedName = (input: HTMLInputElement) => rewriteInput(input, capitalizeWords);
+export const finishedName = (input: HTMLInputElement) => rewriteInput(input, formatPersonName);
+/** Account email boxes: lower-case, no spaces, while typing */
+export const typedEmail = (input: HTMLInputElement) => rewriteInput(input, formatEmail);
+
 /** Why a person's name is refused, or null */
 export function nameError(value: string, label: string, required: boolean): string | null {
     const name = value.trim();

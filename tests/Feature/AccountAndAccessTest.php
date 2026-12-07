@@ -132,8 +132,8 @@ class AccountAndAccessTest extends TestCase
             ->assertSessionHasErrors('role_id');
         $this->assertDatabaseMissing('users', ['email' => 'new.person@example.test']);
 
-        // An employee role is fine (once the mobile number and email are verified)
-        $this->actingAs($this->hr)->post('/hr/employees', $this->employeePayload())->assertSessionHasErrors(['email', 'mobile_number']);
+        // An employee role is fine (once the email is verified; the mobile number's SMS code is off by default)
+        $this->actingAs($this->hr)->post('/hr/employees', $this->employeePayload())->assertSessionHasErrors('email');
         $this->actingAs($this->hr)->post('/hr/employees', $this->withVerifiedContacts($this->hr, $this->employeePayload()))->assertSessionHasNoErrors();
         $this->assertSame($this->headRole->role_id, User::where('email', 'new.person@example.test')->value('role_id'));
 

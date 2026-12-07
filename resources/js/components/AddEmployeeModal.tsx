@@ -26,7 +26,7 @@ import { pinFieldsShown, validateEmployee } from '@/components/EmployeeFormField
 import { ContactVerifier, VERIFY_FIRST, needsVerification } from '@/components/trackngo/ContactVerifier';
 import type { VerifiedContacts } from '@/components/trackngo/ContactVerifier';
 import { DocumentPinFields, PIN_RULES_HINT } from '@/components/trackngo/DocumentPinFields';
-import { MOBILE_HINT, MOBILE_LENGTH, mobileDigits } from '@/lib/form-rules';
+import { MOBILE_HINT, MOBILE_LENGTH, finishedName, mobileDigits, typedEmail, typedName } from '@/lib/form-rules';
 import { isSignaturePadEmpty, signaturePadDataUrl } from '@/lib/signature-pad';
 import { cn } from '@/lib/utils';
 
@@ -35,6 +35,8 @@ type Props = {
     onClose: () => void;
     departments: Array<{ department_id: number; department_name: string; code?: string }>;
     roles: Array<{ role_id: number; role_name: string }>;
+    /** Whether the mobile number needs its SMS code (System Configuration switch; the email always does) */
+    newAccountSmsCode?: boolean;
 };
 
 type Field =
@@ -65,7 +67,7 @@ const fieldClass = (error?: string, extra = '') => cn(
     extra,
 );
 
-export default function AddEmployeeModal({ isOpen, onClose, departments = [], roles = [] }: Props) {
+export default function AddEmployeeModal({ isOpen, onClose, departments = [], roles = [], newAccountSmsCode = true }: Props) {
     const signatureRef = useRef<any>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const [showPassword, setShowPassword] = useState(false);
@@ -143,6 +145,13 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
         else clearErrors(key);
     };
 
+    // Leaving a name box puts the name in proper case ("jUAN dela CRUZ" → "Juan Dela Cruz"), then checks it
+    const leaveName = (field: 'first_name' | 'middle_name' | 'last_name') => (e: React.FocusEvent<HTMLInputElement>) => {
+        const name = finishedName(e.target);
+        if (name !== data[field]) setData(field, name);
+        checkOnBlur(field);
+    };
+
     const focusFirstError = (found: Record<string, unknown>) => {
         const first = Object.keys(FIELD_LABELS).find(key => found[key]);
         const target = first === 'signature' ? containerRef.current : document.getElementById(inputId(first ?? ''));
@@ -164,7 +173,7 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
         if (!found.email && needsVerification('email', data.email, null, verified)) {
             found.email = VERIFY_FIRST.email;
         }
-        if (!found.mobile_number && needsVerification('mobile', data.mobile_number, null, verified)) {
+        if (newAccountSmsCode && !found.mobile_number && needsVerification('mobile', data.mobile_number, null, verified)) {
             found.mobile_number = VERIFY_FIRST.mobile;
         }
         if (isSignaturePadEmpty(signatureRef.current)) {
@@ -265,9 +274,10 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                                 id={inputId('first_name')}
                                 type="text"
                                 maxLength={60}
+                                autoCapitalize="words"
                                 value={data.first_name}
-                                onChange={(e) => update('first_name', e.target.value)}
-                                onBlur={() => checkOnBlur('first_name')}
+                                onChange={(e) => update('first_name', typedName(e.target))}
+                                onBlur={leaveName('first_name')}
                                 aria-invalid={Boolean(fieldErrors.first_name)}
                                 placeholder="e.g. Juan"
                                 className={fieldClass(fieldErrors.first_name)}
@@ -279,9 +289,10 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                                 id={inputId('middle_name')}
                                 type="text"
                                 maxLength={60}
+                                autoCapitalize="words"
                                 value={data.middle_name}
-                                onChange={(e) => update('middle_name', e.target.value)}
-                                onBlur={() => checkOnBlur('middle_name')}
+                                onChange={(e) => update('middle_name', typedName(e.target))}
+                                onBlur={leaveName('middle_name')}
                                 aria-invalid={Boolean(fieldErrors.middle_name)}
                                 placeholder="e.g. Santos (Optional)"
                                 className={fieldClass(fieldErrors.middle_name)}
@@ -293,9 +304,10 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                                 id={inputId('last_name')}
                                 type="text"
                                 maxLength={60}
+                                autoCapitalize="words"
                                 value={data.last_name}
-                                onChange={(e) => update('last_name', e.target.value)}
-                                onBlur={() => checkOnBlur('last_name')}
+                                onChange={(e) => update('last_name', typedName(e.target))}
+                                onBlur={leaveName('last_name')}
                                 aria-invalid={Boolean(fieldErrors.last_name)}
                                 placeholder="e.g. Dela Cruz"
                                 className={fieldClass(fieldErrors.last_name)}
@@ -316,8 +328,10 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                                 id={inputId('email')}
                                 type="email"
                                 maxLength={100}
+                                autoCapitalize="none"
+                                spellCheck={false}
                                 value={data.email}
-                                onChange={(e) => update('email', e.target.value)}
+                                onChange={(e) => update('email', typedEmail(e.target))}
                                 onBlur={() => checkOnBlur('email')}
                                 aria-invalid={Boolean(fieldErrors.email)}
                                 placeholder="juan.delacruz@mati.gov.ph"
@@ -376,7 +390,9 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                                     className={fieldClass(fieldErrors.mobile_number, 'pl-10 font-mono tracking-wide')}
                                 />
                             </div>
-                            <ContactVerifier channel="mobile" value={data.mobile_number} verified={verified} onVerified={markVerified} />
+                            {newAccountSmsCode && (
+                                <ContactVerifier channel="mobile" value={data.mobile_number} verified={verified} onVerified={markVerified} />
+                            )}
                         </ModalField>
                     </div>
                 </ModalSection>

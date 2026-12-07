@@ -39,6 +39,8 @@ type Settings = {
     max_release_days: number;
     sms_simulating: boolean;
     email_configured: boolean;
+    /** New accounts' mobile number confirmed with an SMS code (off until the Semaphore sender name is approved) */
+    new_account_sms_code: boolean;
 };
 
 type Tab = 'types' | 'holidays' | 'settings';
@@ -108,9 +110,12 @@ export default function SystemConfiguration({ documentTypes, categories, holiday
     const [switching, setSwitching] = useState(false);
     const releaseForm = useForm({ auto_release_days: settings.auto_release_days as number | string });
 
-    const toggle = (channel: 'sms' | 'email', on: boolean) => {
+    const toggle = (channel: 'sms' | 'email' | 'new_account_sms_code', on: boolean) => {
         const label = channel === 'sms' ? 'SMS' : 'email';
-        if (!on && !window.confirm(`Turn off ${label} notifications? Document ${label} notices are not sent until they are turned back on.`)) {
+        const question = channel === 'new_account_sms_code'
+            ? 'Turn off the SMS code for new accounts? New accounts are saved without confirming the mobile number by SMS (the email code is still asked).'
+            : `Turn off ${label} notifications? Document ${label} notices are not sent until they are turned back on.`;
+        if (!on && !window.confirm(question)) {
             return;
         }
         router.post('/admin/system/notifications', { channel, on }, {
@@ -335,6 +340,13 @@ export default function SystemConfiguration({ documentTypes, categories, holiday
                                     note={settings.email_on && !settings.email_configured ? 'Disabled in .env' : undefined}
                                     busy={switching}
                                     onToggle={() => toggle('email', !settings.email_on)}
+                                />
+                                <PowerSwitch
+                                    label="SMS Code for New Accounts"
+                                    on={settings.new_account_sms_code}
+                                    note={settings.new_account_sms_code ? undefined : 'Email code only'}
+                                    busy={switching}
+                                    onToggle={() => toggle('new_account_sms_code', !settings.new_account_sms_code)}
                                 />
                             </div>
                         </section>

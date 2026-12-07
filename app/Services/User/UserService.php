@@ -6,6 +6,7 @@ use App\Contracts\AuditTrailServiceInterface;
 use App\Contracts\UserServiceInterface;
 use App\Models\Department;
 use App\Models\Role;
+use App\Models\SystemSetting;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use App\Services\User\AccountGuard;
@@ -39,6 +40,8 @@ class UserService implements UserServiceInterface
             'dbDepartments' => $departments,
             'dbRoles'       => $roles,
             'userRole'      => $userRole,
+            // Whether Add User asks for the mobile number's SMS code (System Configuration switch)
+            'newAccountSmsCode' => SystemSetting::newAccountSmsCodeOn(),
         ];
     }
 
