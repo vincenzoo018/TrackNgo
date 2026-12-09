@@ -128,6 +128,8 @@ class CartMonitoringService
             'current_handler_role'  => $document->currentHolder?->role?->role_name,
             'submitted_by'          => $document->submitter?->name ?? $document->sender,
             'is_internal'           => (bool) $document->is_internal,
+            // Marked Urgent / Rush at filing: CART's Rush tab, listed first
+            'is_rush'               => $document->is_rush,
             'status'                => $document->status,
             'status_label'          => self::statusLabel($document->status),
             'stage'                 => $this->stage($document, $closed, $routeStage),

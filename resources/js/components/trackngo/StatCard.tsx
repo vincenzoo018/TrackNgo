@@ -85,10 +85,12 @@ export function StatCard({
     const isClickable = Boolean(href || onClick);
     const alerting = tone === 'alert' && Number(value) > 0;
 
+    // Every card has the same rows (title row of a fixed height, number, one sub-line, kept blank when there is none),
+    // so the numbers of a row of cards sit on one line whether or not a card has an icon or a sub-line
     const cardInner = (
         <div className="flex h-full flex-col justify-between gap-2.5">
             {/* Top row: 16px bold uppercase title + optional minimal icon / arrow */}
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex h-7 items-center justify-between gap-2">
                 <span className="text-[16px] font-bold uppercase tracking-wider text-slate-700 truncate select-none">
                     {displayTitle}
                 </span>
@@ -109,11 +111,12 @@ export function StatCard({
                 <div className={cn('text-[28px] font-bold leading-tight tracking-tight tabular-nums select-none', alerting ? 'text-red-600' : 'text-slate-900')}>
                     {isNumeric ? Number(displayNumeric).toLocaleString() : displayNumeric}
                 </div>
-                {displaySublabel && (
-                    <p className={cn('mt-1 text-[12px] leading-normal select-none line-clamp-1', alerting ? 'font-medium text-red-600' : 'font-normal text-slate-500')}>
-                        {displaySublabel}
-                    </p>
-                )}
+                <p
+                    aria-hidden={displaySublabel ? undefined : true}
+                    className={cn('mt-1 text-[12px] leading-normal select-none line-clamp-1', alerting ? 'font-medium text-red-600' : 'font-normal text-slate-500')}
+                >
+                    {displaySublabel || '\u00A0'}
+                </p>
             </div>
         </div>
     );

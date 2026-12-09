@@ -19,6 +19,7 @@ import {
     buttonStyles,
     tableStyles,
 } from '@/components/trackngo/cart/CartUi';
+import { RushBadge } from '@/components/trackngo/SeverityPill';
 import { TablePagination } from '@/components/trackngo/TablePagination';
 import TabNavigation from '@/components/trackngo/TabNavigation';
 import type { TabItem } from '@/components/trackngo/TabNavigation';
@@ -46,11 +47,15 @@ import { cn } from '@/lib/utils';
  * and its overdue notice, with Follow up / Close notice. (Dec 2026: the separate "Overdue Documents" page showed the
  * same rows and was merged in here; /cart/escalations now redirects to this page.)
  */
-type View = 'active' | 'pending' | 'in_process' | 'delayed' | 'near' | 'escalated' | 'completed';
+type View = 'active' | 'rush' | 'pending' | 'in_process' | 'delayed' | 'near' | 'escalated' | 'completed';
 type Sort = 'newest' | 'urgent' | 'longest';
+
+/** Marked Urgent / Rush at filing and still being handled: its own tab, and first in every list */
+const isOpenRush = (r: MonitorRow) => Boolean(r.is_rush) && !r.is_closed;
 
 const VIEWS: Record<View, { label: string; match: (row: MonitorRow) => boolean }> = {
     active: { label: 'All active', match: (r) => !r.is_closed },
+    rush: { label: 'Rush', match: isOpenRush },
     pending: { label: 'Pending', match: (r) => r.is_pending },
     in_process: { label: 'In process', match: (r) => !r.is_closed && !r.is_pending },
     delayed: { label: 'Overdue', match: (r) => !r.is_closed && r.arta_status === 'overdue' },
@@ -109,14 +114,15 @@ export default function CartMonitoringIndex({ rows, options, rules, initial }: P
         );
 
         if (sort === 'urgent') {
-            return [...list].sort((a, b) => URGENCY[a.monitor_status] - URGENCY[b.monitor_status] || b.overdue_days - a.overdue_days || a.remaining_days - b.remaining_days);
+            list.sort((a, b) => URGENCY[a.monitor_status] - URGENCY[b.monitor_status] || b.overdue_days - a.overdue_days || a.remaining_days - b.remaining_days);
         }
 
         if (sort === 'longest') {
-            return [...list].sort((a, b) => (b.days_with_handler ?? -1) - (a.days_with_handler ?? -1));
+            list.sort((a, b) => (b.days_with_handler ?? -1) - (a.days_with_handler ?? -1));
         }
 
-        return list;
+        // Open rush documents first, whatever the chosen order (the sort is stable, so the rest keep it)
+        return list.sort((a, b) => Number(isOpenRush(b)) - Number(isOpenRush(a)));
     }, [rows, view, search, type, department, handler, status, level, from, to, sort]);
 
     const pageRows = filtered.slice((page - 1) * pageSize, page * pageSize);
@@ -263,6 +269,7 @@ export default function CartMonitoringIndex({ rows, options, rules, initial }: P
                                                 </td>
                                                 <td className={tableStyles.td}>
                                                     <StatusBadge status={row.monitor_status} />
+                                                    {isOpenRush(row) && <RushBadge className="mt-1" />}
                                                 </td>
                                                 <td className={cn(tableStyles.td, 'max-w-[220px]')}>
                                                     <NoticeCell row={row} />
@@ -285,7 +292,10 @@ export default function CartMonitoringIndex({ rows, options, rules, initial }: P
                                                 <DocLink row={row} />
                                                 <DocTitle row={row} />
                                             </div>
-                                            <StatusBadge status={row.monitor_status} />
+                                            <div className="flex shrink-0 flex-col items-end">
+                                                <StatusBadge status={row.monitor_status} />
+                                                {isOpenRush(row) && <RushBadge className="mt-1" />}
+                                            </div>
                                         </div>
                                         {!row.is_closed && (
                                             <p className="text-xs text-slate-600">

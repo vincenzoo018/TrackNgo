@@ -31,6 +31,9 @@ export default function MayorFinalApproval() {
         !['approved', 'vetoed', 'completed', 'archived', 'returned'].includes(statusOf(doc));
     // Sent: documents the Mayor filed (internal memos, requests, paper slips), wherever they are now
     const isSentByMe = (doc: any) => String(doc.submitted_by) === String(authUser?.id);
+    // Received: waiting with / accepted by the Mayor (the current holder), as on the Department Heads' list
+    const isReceivedByMe = (doc: any) => isCurrentHolder(doc, authUser) &&
+        ['received', 'accepted', 'sent', 'endorsed', 'pending', 'registered'].includes(statusOf(doc));
 
     const showToast = (message: string) => {
         setToastMessage(message);
@@ -80,6 +83,7 @@ export default function MayorFinalApproval() {
                 needsActionLabel="For Approval"
                 allFilter={(doc) => statusOf(doc) !== 'archived'}
                 tabs={[
+                    { id: 'received', label: 'Received', match: isReceivedByMe },
                     { id: 'sent', label: 'Sent', match: isSentByMe },
                     // Approved / completed documents: the Archived page in the sidebar (an "Approved" tab here repeated it)
                 ]}

@@ -3,6 +3,7 @@ import type { LucideIcon } from 'lucide-react';
 import { Building2, Download, FileBarChart, FileClock, FileWarning, Gauge, ShieldAlert, Timer } from 'lucide-react';
 import { useState } from 'react';
 import { DateRangeFilter, EmptyState, FilterBar, LevelBadge, PageHeader, Panel, ResetButton, SelectFilter, StatusBadge, buttonStyles, tableStyles } from '@/components/trackngo/cart/CartUi';
+import { StatCard } from '@/components/trackngo/StatCard';
 import { TablePagination } from '@/components/trackngo/TablePagination';
 import { useResettingPage } from '@/hooks/use-resetting-page';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
@@ -123,13 +124,10 @@ export default function CartReports({ reportTypes, report, filters, options }: P
                     </FilterBar>
                 </div>
 
-                {/* Summary */}
-                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {/* Summary: the same cards as every other page */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     {report.summary.map((item) => (
-                        <div key={item.label} className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
-                            <p className="text-xs text-slate-500">{item.label}</p>
-                            <p className="mt-1 text-[22px] font-bold text-slate-900 tabular-nums">{item.value}</p>
-                        </div>
+                        <StatCard key={item.label} title={item.label} value={item.value} />
                     ))}
                 </div>
 

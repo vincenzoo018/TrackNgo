@@ -40,6 +40,8 @@ export type MonitorRow = {
     current_handler_role: string | null;
     submitted_by: string | null;
     is_internal: boolean;
+    /** Marked Urgent / Rush at filing */
+    is_rush?: boolean;
     status: string;
     status_label: string;
     stage: { label: string; step: number; total: number };

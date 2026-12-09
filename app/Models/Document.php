@@ -88,6 +88,19 @@ class Document extends Model
         'mayor_action_due_date' => DateOnly::class,
     ];
 
+    /**
+     * Sent with every document: lists put rush documents first and flag them. It is kept when a confidential
+     * document's contents are hidden (the justification itself is not).
+     */
+    protected $appends = ['is_rush'];
+
+    /** Marked "Urgent / Rush" at filing (a justification is required for it) */
+    public function getIsRushAttribute(): bool
+    {
+        return trim((string) $this->urgency_justification) !== ''
+            || strtolower((string) $this->classification) === 'urgent';
+    }
+
     /** Status of a document approved and waiting at Receiving for release to the applicant */
     public const STATUS_APPROVED = 'approved';
 

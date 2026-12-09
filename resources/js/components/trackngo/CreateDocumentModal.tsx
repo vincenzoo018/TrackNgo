@@ -703,7 +703,7 @@ export default function CreateDocumentModal({
                         Mark as Urgent / Rush
                     </span>
                     <span className="block text-[11px] text-amber-700/80 mt-0.5">
-                        Halves the ARTA processing time for this document type. Requires justification.
+                        Listed first and marked RUSH for everyone handling it. Requires justification.
                     </span>
 
                     {isUrgent && (
