@@ -250,4 +250,36 @@ class SupportingFileSignaturesTest extends TestCase
         // A copy stamped with the old signature is refused
         $this->uploadCopy($this->clerk, $doc, $budget, 1, 2)->assertStatus(422);
     }
+
+    public function test_a_signer_re_checking_a_correction_signs_the_supporting_file_attached_with_it(): void
+    {
+        $doc = $this->fileDocument([[$this->engineer, true], [$this->mayor, true]]);
+        ['budget.pdf' => $budget] = $this->files($doc);
+        $this->signAndApprove($this->engineer, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
+        $engineerSignature = DigitalSignature::where('signed_by_user_id', $this->engineer->id)->sole();
+
+        // The Mayor returns it for a missing file; the clerk attaches it without changing the main document
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the site plan'])->assertSessionHasNoErrors();
+        $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/resubmit", [
+            'files' => [UploadedFile::fake()->createWithContent('site-plan.pdf', '%PDF-1.4 site plan')],
+        ])->assertSessionHasNoErrors();
+        $plan = $this->files($doc)['site-plan.pdf'];
+
+        // The engineer's signature is still on Version 1; re-checking, they tick the new file (and the budget again)
+        $this->signAndApprove($this->engineer, $doc, [$plan->attachment_id, $budget->attachment_id])->assertSessionHasNoErrors();
+        $this->assertSame(1, DigitalSignature::where('signed_by_user_id', $this->engineer->id)->count());
+        $this->assertSame([$engineerSignature->signature_id], $this->pageFiles($this->mayor, 'mayor', $doc)['site-plan.pdf']['signature_ids']);
+        $this->assertSame([$engineerSignature->signature_id], $this->pageFiles($this->mayor, 'mayor', $doc)['budget.pdf']['signature_ids']);
+        $this->assertStringContainsString(
+            'already on the main document, stamped on 1 more supporting file (site-plan.pdf)',
+            AuditTrail::where('action', 'Digital Signature Stamped')->orderByDesc('audit_id')->first()->description
+        );
+        // Its stamped copy can now be stored with that signature
+        $this->uploadCopy($this->engineer, $doc, $plan, 1)->assertOk();
+
+        // The Mayor signs it too: the new file carries both signatures
+        $this->signAndApprove($this->mayor, $doc, [$plan->attachment_id])->assertSessionHasNoErrors();
+        $this->assertCount(2, $this->pageFiles($this->mayor, 'mayor', $doc)['site-plan.pdf']['signature_ids']);
+    }
 }

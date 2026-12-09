@@ -1,5 +1,5 @@
-import { Check, ChevronLeft, ChevronRight, Eraser, FileText, Loader2, MessageSquareQuote, MousePointer2, RotateCcw, Trash2, Type, X, ZoomIn, ZoomOut } from 'lucide-react';
-import type { MutableRefObject } from 'react';
+import { Bold, Check, ChevronLeft, ChevronRight, Eraser, FileText, Loader2, MessageSquareQuote, MousePointer2, RotateCcw, TextCursorInput, Trash2, Type, X, ZoomIn, ZoomOut } from 'lucide-react';
+import type { CSSProperties, MutableRefObject } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ConfirmActionModal } from '@/components/trackngo/ConfirmActionModal';
@@ -10,8 +10,10 @@ import { documentFileUrl } from '@/lib/document-files';
 import { applyDocxEdits, markedDocx, renderedParagraph, renderedText } from '@/lib/docx-edit';
 import type { DocxParagraphInfo } from '@/lib/docx-edit';
 import { digitizeDocument } from '@/lib/ocr';
-import { applyImageEdits, applyPdfEdits, changesFromOps, drawOps, measureAddedText, PDF_LOAD_OPTIONS } from '@/lib/pdf-edit';
+import { applyImageEdits, applyPdfEdits, changesFromOps, drawOps, lineFont, measureAddedText, PDF_LOAD_OPTIONS } from '@/lib/pdf-edit';
 import type { EditOp, EditTool } from '@/lib/pdf-edit';
+import { cutFor, fitToInk, fontLook, linesFromText, sameLine, sampleColors } from '@/lib/pdf-lines';
+import type { FontLook, PdfLine } from '@/lib/pdf-lines';
 import * as pdfjsLib from '@/lib/pdfjs';
 
 // Shared with the document page, which must not load this editor until it is needed
@@ -24,6 +26,9 @@ type Focus = { comment: AnchoredComment; nonce: number } | null;
 
 const compact = (value: string) => value.toLowerCase().replace(/\s+/g, '');
 const newId = () => Math.random().toString(36).slice(2, 10);
+// Measures text for the line being typed in (one canvas for the whole editor)
+let measuring: CanvasRenderingContext2D | null = null;
+const measuringContext = () => (measuring ??= document.createElement('canvas').getContext('2d'));
 
 async function fetchBytes(url: string): Promise<ArrayBuffer> {
     const res = await fetch(url, { credentials: 'same-origin' });
@@ -35,11 +40,15 @@ async function fetchBytes(url: string): Promise<ArrayBuffer> {
     return res.arrayBuffer();
 }
 
-// ── PDF / photo: replace text, add text, white-out ────────────────────────────────────────────────────────────
+// ── PDF / photo: edit text in place, replace text, add text, white-out ────────────────────────────────────────────────────────────
 
 type TextItem = { str: string; x: number; y: number; w: number; h: number };
 type Box = { x: number; y: number; w: number; h: number };
 type Popover = { mode: 'replace' | 'text' | 'edit'; box: Box; text: string; opId?: string };
+/** "line": click a line of a PDF and type over it in place (the default for PDFs) */
+type Tool = 'line' | EditTool | 'select';
+/** $bold: set by hand with the B button (a scan's bold cannot be read from it); unset: as the words being replaced */
+type InlineEdit = { line: PdfLine; text: string; color: string; bg: string; bold?: boolean };
 
 const SIZES_PT = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28];
 
@@ -83,7 +92,7 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
     const [ops, setOps] = useState<EditOp[]>(initialOps);
     const [page, setPage] = useState(1);
     const [numPages, setNumPages] = useState(1);
-    const [tool, setTool] = useState<EditTool | 'select'>('replace');
+    const [tool, setTool] = useState<Tool>(kind === 'pdf' ? 'line' : 'replace');
     const [font, setFont] = useState<'sans' | 'serif'>('sans');
     const [sizePt, setSizePt] = useState(11);
     const [zoom, setZoom] = useState(1);
@@ -94,6 +103,12 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
     const [popover, setPopover] = useState<Popover | null>(null);
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [items, setItems] = useState<TextItem[]>([]);
+    // The page's lines for "Edit text", and the line being typed into
+    const [lines, setLines] = useState<PdfLine[]>([]);
+    const [inline, setInline] = useState<InlineEdit | null>(null);
+    const cancelInlineRef = useRef(false);
+    // Where the caret goes when a line opens: the letter that was clicked
+    const caretRef = useRef<number | null>(null);
     const [focusedQuote, setFocusedQuote] = useState<string | null>(null);
 
     const originalRef = useRef<ArrayBuffer | null>(null);
@@ -141,7 +156,8 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
                 originalRef.current = bytes;
 
                 if (kind === 'pdf') {
-                    task = pdfjsLib.getDocument({ data: new Uint8Array(bytes.slice(0)), ...PDF_LOAD_OPTIONS });
+                    // The fonts' data stays readable: "Edit text" takes each line's font family from it
+                    task = pdfjsLib.getDocument({ data: new Uint8Array(bytes.slice(0)), ...PDF_LOAD_OPTIONS, fontExtraProperties: true });
                     const pdf = await task.promise;
 
                     if (cancelled) {
@@ -229,6 +245,23 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
                         h: height / viewport.height,
                     };
                 }));
+                // Its lines, each with the look of its own font (the page was drawn, so its fonts are loaded)
+                const looks = new Map<string, FontLook>();
+                setLines(linesFromText(content, viewport, (name) => {
+                    if (!looks.has(name)) {
+                        let font: any = null;
+
+                        try {
+                            font = pdfPage.commonObjs.has(name) ? pdfPage.commonObjs.get(name) : null;
+                        } catch {
+                            font = null;
+                        }
+
+                        looks.set(name, fontLook(font, content.styles?.[name]));
+                    }
+
+                    return looks.get(name)!;
+                }));
             } else if (kind === 'image' && imageRef.current) {
                 const img = imageRef.current;
                 const width = Math.min(stageWidth, 1100) * zoom;
@@ -241,6 +274,7 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
                 canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
                 setSize({ width, height });
                 setItems([]);
+                setLines([]);
             }
         })().catch(() => {
             // A cancelled render
@@ -278,7 +312,7 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
 
         fill(quoteBoxes, 'rgba(250, 204, 21, 0.35)');
         fill(focusBoxes, 'rgba(234, 88, 12, 0.45)');
-        drawOps(ctx, pageOps, size.width, size.height);
+        drawOps(ctx, pageOps, size.width, size.height, canvasRef.current);
 
         const outline = (b: Box, color: string) => {
             ctx.strokeStyle = color;
@@ -344,13 +378,22 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
             return;
         }
 
+        if (tool === 'line') {
+            return;
+        }
+
         const p = point(e);
 
         if (tool === 'select') {
             const hit = [...pageOps].reverse().find((op) => p.x >= op.x && p.x <= op.x + op.w && p.y >= op.y && p.y <= op.y + op.h);
             setSelectedId(hit?.id ?? null);
+            const hitLine = hit?.line ? lines.find((l) => sameLine(l, hit.line!.anchor ?? hit.line!)) : undefined;
 
-            if (hit && hit.type !== 'whiteout') {
+            if (hitLine) {
+                // An edited line is typed into again where it is
+                setTool('line');
+                openLine(hitLine);
+            } else if (hit && hit.type !== 'whiteout') {
                 setPopover({ mode: 'edit', box: hit, text: hit.text ?? '', opId: hit.id });
             }
 
@@ -428,6 +471,130 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
         setPopover(null);
     };
 
+    // "Edit text": the line's own edit (if it has one), its colours, and the text to start from
+    const editOf = (line: PdfLine) => ops.find((op) => op.page === page && op.line && sameLine(op.line.anchor ?? op.line, line));
+    const textWidth = (line: PdfLine, text: string) => {
+        const ctx = measuringContext();
+
+        if (!ctx) {
+            return text.length * line.size * size.height * 0.5;
+        }
+
+        ctx.font = lineFont(line, line.size * size.height);
+
+        return ctx.measureText(text).width;
+    };
+    /** $offset: pixels from where the line's text starts to the click (the caret goes to the nearest letter) */
+    const openLine = (found: PdfLine, offset: number | null = null) => {
+        // A line of OCR text over a scan takes its size and box from the ink on the page
+        const fit = found.scan && canvasRef.current ? fitToInk(canvasRef.current, found) : null;
+        const line = fit ? { ...found, ...fit } : found;
+        const existing = editOf(line);
+        const colors = existing?.line
+            ? { color: existing.line.color ?? '#111111', bg: existing.line.bg ?? '#ffffff' }
+            : canvasRef.current ? sampleColors(canvasRef.current, line) : { color: '#111111', bg: '#ffffff' };
+        const text = existing ? existing.text ?? '' : line.text;
+        let caret = text.length;
+
+        if (offset !== null) {
+            for (let i = 0; i < text.length; i++) {
+                if (textWidth(line, text.slice(0, i)) + textWidth(line, text[i]) / 2 > offset) {
+                    caret = i;
+                    break;
+                }
+            }
+        }
+
+        caretRef.current = caret;
+        setPopover(null);
+        setSelectedId(existing?.id ?? null);
+        setInline({ line, text, ...colors, bold: existing?.line ? Boolean(existing.line.bold) : undefined });
+    };
+    const commitLine = () => {
+        if (!inline) {
+            return;
+        }
+
+        const { line, color, bg } = inline;
+        const text = inline.text.replace(/[\r\n]+/g, ' ').trimEnd();
+        const existing = editOf(line);
+        const others = ops.filter((op) => op !== existing);
+        setInline(null);
+
+        if (text === line.text) {
+            // Typed back to what it was: the line is left untouched
+            if (existing) {
+                changeOps(others);
+                setSelectedId(null);
+            }
+
+            return;
+        }
+
+        // Only the changed words are redrawn, in the look and ink of the words they replace (bold as set with B)
+        const cut = cutFor(line, text);
+        const look = inline.bold === undefined ? cut.look : { ...cut.look, bold: inline.bold };
+
+        if (existing && existing.text === text && Boolean(existing.line?.bold) === look.bold) {
+            return;
+        }
+
+        const replaced = cut.end > cut.start ? [cut.start, cut.end] : [Math.max(0, cut.start - 1), Math.min(line.text.length, cut.start + 1)];
+        // (a tilted line's box is lower or higher there than where the line starts)
+        const fall = (line.slope * (line.chars[replaced[0]] - line.left) * size.width) / (size.height || 1);
+        const ink = canvasRef.current && line.chars[replaced[1]] - line.chars[replaced[0]] > 0.002
+            ? sampleColors(canvasRef.current, { x: line.chars[replaced[0]], y: line.y + fall, w: line.chars[replaced[1]] - line.chars[replaced[0]], h: line.h }).color
+            : color;
+        const ctx = measuringContext();
+        let written = 0;
+
+        if (ctx) {
+            ctx.font = lineFont(look, line.size * size.height);
+            written = ctx.measureText(cut.middle).width / (size.width || 1);
+        }
+
+        changeOps([...others, {
+            id: existing?.id ?? newId(),
+            type: 'replace',
+            page,
+            // Where the page changes (highlighted after resubmitting): from the first changed word to the line's end
+            x: cut.from,
+            y: line.y,
+            w: Math.max(cut.to - cut.from, written + (cut.to - cut.oldTo), 0.004),
+            h: line.h,
+            size: line.size,
+            text,
+            line: {
+                left: line.left,
+                baseline: line.drawBaseline ?? line.baseline,
+                anchor: { left: line.left, baseline: line.baseline },
+                slope: line.slope || undefined,
+                ...look,
+                color: ink,
+                bg,
+                maxW: line.maxW,
+                original: line.text,
+                cut: { from: cut.from, oldTo: cut.oldTo, to: cut.to, middle: cut.middle, coverFrom: cut.coverFrom, copyFrom: cut.copyFrom },
+            },
+        }]);
+    };
+    // A tilted line of a scan: its box is turned with it, around where the line starts ($boxLeft: the box's left edge)
+    const tilted = (line: PdfLine, boxLeft: number): CSSProperties => (line.slope ? {
+        transform: `rotate(${Math.atan(line.slope)}rad)`,
+        transformOrigin: `${(line.left - boxLeft) * size.width}px ${((line.drawBaseline ?? line.baseline) - line.y) * size.height}px`,
+    } : {});
+    // The box being typed in grows with the text, up to the room the line has
+    const inlineWidth = (() => {
+        if (!inline || !size.width) {
+            return 0;
+        }
+
+        const { line } = inline;
+        const covered = (line.x + line.w - line.left) * size.width;
+
+        return Math.min(Math.max(covered, textWidth(line, inline.text || ' ') + 6), Math.max(covered, (line.maxW + 0.01) * size.width));
+    })();
+
     const removeSelected = () => {
         if (selectedId) {
             changeOps(ops.filter((op) => op.id !== selectedId));
@@ -436,13 +603,14 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
         }
     };
 
-    const toolButton = (value: EditTool | 'select', label: string, Icon: typeof Type) => (
+    const toolButton = (value: Tool, label: string, Icon: typeof Type) => (
         <button
             type="button"
             onClick={() => {
                 setTool(value);
                 setPopover(null);
                 setSelectedId(null);
+                setInline(null);
             }}
             aria-pressed={tool === value}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium ${tool === value ? 'bg-[var(--tng-blue-600)] text-white' : 'text-slate-700 hover:bg-slate-100'}`}
@@ -460,18 +628,25 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
         <div className="flex h-full min-h-0 flex-col">
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-2">
                 <div className="flex items-center gap-1 rounded-lg border border-slate-200 p-0.5" role="toolbar" aria-label="Editing tools">
-                    {toolButton('replace', 'Replace text', Type)}
+                    {kind === 'pdf' ? toolButton('line', 'Edit text', TextCursorInput) : toolButton('replace', 'Replace text', Type)}
                     {toolButton('text', 'Add text', MessageSquareQuote)}
                     {toolButton('whiteout', 'White-out', Eraser)}
                     {toolButton('select', 'Select', MousePointer2)}
                 </div>
-                <select value={font} onChange={(e) => setFont(e.target.value as 'sans' | 'serif')} aria-label="Font" className="rounded-md border border-slate-200 px-2 py-1.5 text-[13px]">
-                    <option value="sans">Sans (Arial)</option>
-                    <option value="serif">Serif (Times)</option>
-                </select>
-                <select value={sizePt} onChange={(e) => setSizePt(Number(e.target.value))} aria-label="Text size" title="Text size for Add text" className="rounded-md border border-slate-200 px-2 py-1.5 text-[13px]">
-                    {SIZES_PT.map((s) => <option key={s} value={s}>{s} pt</option>)}
-                </select>
+                {(tool === 'text' || tool === 'replace' || tool === 'select') && (
+                    <>
+                        <select value={font} onChange={(e) => setFont(e.target.value as 'sans' | 'serif')} aria-label="Font" className="rounded-md border border-slate-200 px-2 py-1.5 text-[13px]">
+                            <option value="sans">Sans (Arial)</option>
+                            <option value="serif">Serif (Times)</option>
+                        </select>
+                        <select value={sizePt} onChange={(e) => setSizePt(Number(e.target.value))} aria-label="Text size" title="Text size for Add text" className="rounded-md border border-slate-200 px-2 py-1.5 text-[13px]">
+                            {SIZES_PT.map((s) => <option key={s} value={s}>{s} pt</option>)}
+                        </select>
+                    </>
+                )}
+                {tool === 'line' && !loading && lines.length === 0 && (
+                    <span className="text-[13px] text-slate-500">No text to edit on this page. Use Add text or White-out.</span>
+                )}
                 <button type="button" onClick={() => changeOps(ops.slice(0, -1))} disabled={ops.length === 0} className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[13px] text-slate-700 hover:bg-slate-100 disabled:opacity-40" title="Undo the last edit">
                     <RotateCcw className="h-4 w-4" /> Undo
                 </button>
@@ -500,7 +675,7 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
                     <div className="relative mx-auto w-fit bg-white shadow-xl" style={{ width: size.width || undefined }}>
                         <canvas ref={canvasRef} className="block" />
                         <div
-                            className={`absolute inset-0 ${tool === 'select' ? 'cursor-pointer' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair'}`}
+                            className={`absolute inset-0 ${tool === 'select' ? 'cursor-pointer' : tool === 'text' || tool === 'line' ? 'cursor-text' : 'cursor-crosshair'}`}
                             onMouseDown={onMouseDown}
                             onMouseMove={onMouseMove}
                             onMouseUp={onMouseUp}
@@ -509,6 +684,78 @@ function PdfSurface({ url, kind, initialOps, comments, focus, apiRef, onDirty }:
                         >
                             <canvas ref={overlayRef} className="pointer-events-none block" />
                         </div>
+
+                        {/* Edit text: every line of the page is clicked and typed into where it is */}
+                        {tool === 'line' && !popover && lines.map((line) => (inline && sameLine(inline.line, line) ? null : (
+                            <div
+                                key={line.key}
+                                onClick={(e) => openLine(line, e.clientX - e.currentTarget.getBoundingClientRect().left - (line.left - line.x) * size.width)}
+                                className="absolute cursor-text rounded-[2px] hover:bg-blue-500/10 hover:outline hover:outline-1 hover:outline-blue-500/70"
+                                style={{ left: line.x * size.width, top: line.y * size.height, width: line.w * size.width, height: line.h * size.height, ...tilted(line, line.x) }}
+                            />
+                        )))}
+                        {inline && (
+                            <input
+                                autoFocus
+                                value={inline.text}
+                                onChange={(e) => setInline({ ...inline, text: e.target.value })}
+                                onFocus={(e) => {
+                                    const caret = caretRef.current ?? e.currentTarget.value.length;
+                                    e.currentTarget.setSelectionRange(caret, caret);
+                                }}
+                                onBlur={() => {
+                                    if (cancelInlineRef.current) {
+                                        cancelInlineRef.current = false;
+                                        setInline(null);
+                                    } else {
+                                        commitLine();
+                                    }
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        e.currentTarget.blur();
+                                    } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        cancelInlineRef.current = true;
+                                        e.currentTarget.blur();
+                                    }
+                                }}
+                                spellCheck
+                                aria-label="Edit this line"
+                                className="absolute z-20 m-0 rounded-none border-0 p-0 outline outline-2 outline-offset-1 outline-blue-600"
+                                style={{
+                                    left: inline.line.left * size.width,
+                                    top: inline.line.y * size.height,
+                                    width: inlineWidth,
+                                    height: inline.line.h * size.height,
+                                    font: lineFont({ ...inline.line, bold: inline.bold ?? inline.line.bold }, inline.line.size * size.height),
+                                    lineHeight: `${inline.line.h * size.height}px`,
+                                    color: inline.color,
+                                    background: inline.bg,
+                                    ...tilted(inline.line, inline.line.left),
+                                }}
+                            />
+                        )}
+                        {inline && (
+                            <button
+                                type="button"
+                                // Pressed without taking the focus from the line being typed in
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => setInline({ ...inline, bold: !(inline.bold ?? inline.line.bold) })}
+                                aria-pressed={inline.bold ?? inline.line.bold}
+                                aria-label="Bold"
+                                title="Bold"
+                                className={`absolute z-20 flex h-6 w-6 items-center justify-center rounded border shadow-sm ${(inline.bold ?? inline.line.bold) ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
+                                style={{
+                                    left: Math.min(inline.line.left * size.width + inlineWidth + 6, size.width - 28),
+                                    top: (inline.line.y + inline.line.h / 2) * size.height - 12,
+                                }}
+                            >
+                                <Bold className="h-3.5 w-3.5" />
+                            </button>
+                        )}
 
                         {popover && (
                             <div
@@ -568,8 +815,10 @@ function DocxSurface({ url, initialEdits, comments, focus, apiRef, onDirty }: {
     const containerRef = useRef<HTMLDivElement>(null);
     const originalRef = useRef<ArrayBuffer | null>(null);
     const infoRef = useRef<DocxParagraphInfo[]>([]);
-    // Each paragraph's text as rendered from the original file (before any draft edits)
+    // Each paragraph's text as first shown (the original file with the saved draft's edits), and the paragraphs the
+    // draft changed: those stay edits even when nothing more is typed
     const initialRef = useRef<Map<number, string>>(new Map());
+    const draftedRef = useRef<Set<number>>(new Set());
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const onDirtyRef = useRef(onDirty);
@@ -595,7 +844,7 @@ function DocxSurface({ url, initialEdits, comments, focus, apiRef, onDirty }: {
                 if (p && info.editable) {
                     const now = renderedText(p);
 
-                    if (now !== initialRef.current.get(info.index)) {
+                    if (now !== initialRef.current.get(info.index) || draftedRef.current.has(info.index)) {
                         edits[info.index] = now;
                     }
                 }
@@ -626,7 +875,12 @@ function DocxSurface({ url, initialEdits, comments, focus, apiRef, onDirty }: {
             try {
                 const bytes = await fetchBytes(url);
                 originalRef.current = bytes;
-                const { blob, paragraphs } = await markedDocx(bytes);
+                // A saved draft is shown with its edits written in, so its words keep their formatting on screen too
+                const drafted = initialEditsRef.current;
+                const shown = drafted.length > 0
+                    ? (await applyDocxEdits(bytes.slice(0), Object.fromEntries(drafted.map(({ index, text }) => [index, text])))).bytes
+                    : bytes;
+                const { blob, paragraphs } = await markedDocx(shown);
                 const { renderAsync } = await import('docx-preview');
                 const container = containerRef.current;
 
@@ -673,15 +927,9 @@ function DocxSurface({ url, initialEdits, comments, focus, apiRef, onDirty }: {
                     });
                 });
 
-                // The saved draft's edits on top of the original
-                initialEditsRef.current.forEach(({ index, text }) => {
-                    const p = renderedParagraph(container, index);
-
-                    if (p && p.isContentEditable) {
-                        p.innerText = text.replace(/\t/g, '\u2003');
-                        p.classList.add('tng-edited');
-                    }
-                });
+                // The paragraphs the saved draft changed
+                draftedRef.current = new Set(drafted.map(({ index }) => index));
+                drafted.forEach(({ index }) => renderedParagraph(container, index)?.classList.add('tng-edited'));
 
                 setLoading(false);
             } catch (err) {
