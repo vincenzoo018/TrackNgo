@@ -26,7 +26,10 @@ export function useUploadLimits(): UploadLimits {
     };
 }
 
-export const megabytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+/** A file size for people: KB under 1 MB (a 1 KB file is not "0.00 MB"), else MB */
+export const megabytes = (bytes: number) => (bytes < 1024 * 1024
+    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
+    : `${(bytes / (1024 * 1024)).toFixed(2)} MB`);
 
 const sameFile = (a: File, b: File) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
 

@@ -54,6 +54,37 @@ export function stampableKind(path?: string | null): StampableKind {
     return 'other';
 }
 
+// Space above the first row of a photo's signature band (fraction of an A4 page's height)
+const PHOTO_BAND_TOP = 0.03;
+
+/**
+ * A photo is not signed on the picture: its page is extended below it by a white band that carries the signatures
+ * (the same blocks, rows and sizes as on an A4 page), so nothing covers the picture and the signatures print clearly.
+ * Returns the band's height in points for a page A4.width wide, and the blocks with their slots as fractions of the
+ * band. The signed copy (signed-pdf.ts) and the viewer use the same band.
+ */
+export function photoSignatureBand(blocks: SignatureBlock[]): { height: number; blocks: SignatureBlock[] } {
+    if (blocks.length === 0) {
+        return { height: 0, blocks: [] };
+    }
+
+    const top = Math.min(...blocks.map((b) => b.slot.y));
+    const padTop = PHOTO_BAND_TOP * A4.height;
+    const height = padTop + (1 - top) * A4.height;
+
+    return {
+        height,
+        blocks: blocks.map((b) => ({
+            ...b,
+            slot: {
+                ...b.slot,
+                y: (padTop + (b.slot.y - top) * A4.height) / height,
+                h: (b.slot.h * A4.height) / height,
+            },
+        })),
+    };
+}
+
 export function signatureSlots(count: number): SignatureSlot[] {
     const perRow = Math.min(Math.max(count, 1), PER_ROW);
     const rows = Math.ceil(count / perRow);
@@ -122,6 +153,7 @@ export type SignableAttachment = {
     signature_ids?: number[];
     /** Someone chose to sign it before: "Sign & Approve" starts with it ticked */
     signed_before?: boolean;
+    /** Equal to file_path once a finished document's signed copy has taken the original's place */
     signed_file_path?: string | null;
     signed_copy_signatures?: number;
 };

@@ -517,6 +517,8 @@ class DocumentWorkflowService
             ipAddress: $ip
         );
         app(VersionCleanupService::class)->keepLatestOnly($document, $actor, $ip);
+        // Closed: each signed copy takes the place of its unsigned original
+        app(VersionCleanupService::class)->signedCopiesReplaceOriginals($document, $actor, $ip);
 
         if ($sender && (int) $sender->id !== (int) $actor->id) {
             \App\Services\NotificationService::triggerDocumentReceiptNotification(
@@ -551,6 +553,7 @@ class DocumentWorkflowService
             ipAddress: $ip
         );
         app(VersionCleanupService::class)->keepLatestOnly($document, $actor, $ip);
+        app(VersionCleanupService::class)->signedCopiesReplaceOriginals($document, $actor, $ip);
 
         $this->smsNotifier->documentReleased($document);
         $this->emailNotifier->documentReleased($document);
@@ -585,6 +588,7 @@ class DocumentWorkflowService
         ]);
 
         app(VersionCleanupService::class)->keepLatestOnly($document);
+        app(VersionCleanupService::class)->signedCopiesReplaceOriginals($document);
 
         $this->smsNotifier->documentReleased($document, true);
         $this->emailNotifier->documentReleased($document, true);

@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Contracts\SignatureServiceInterface;
 use App\Http\Requests\StoreDocumentRequest;
+use App\Support\SignedCopyFile;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 
 class SignatureController extends Controller
 {
@@ -20,8 +22,7 @@ class SignatureController extends Controller
     public function storeSignedCopy(Request $request, $id): JsonResponse
     {
         $request->validate([
-            // PDFs and photos are stamped into a PDF; Word files stay Word files with the signatures added
-            'file'       => 'required|file|mimes:pdf,docx|max:' . (StoreDocumentRequest::APP_MAX_UPLOAD_KB * 2),
+            'file'       => self::copyFileRules(),
             // How many signatures the uploaded copy carries (defaults to all recorded so far)
             'signatures' => 'nullable|integer|min:1',
             // The version of the document file the signatures were stamped on
@@ -49,7 +50,7 @@ class SignatureController extends Controller
     public function storeAttachmentSignedCopy(Request $request, int $id, int $attachmentId): JsonResponse
     {
         $request->validate([
-            'file'       => 'required|file|mimes:pdf,docx|max:' . (StoreDocumentRequest::APP_MAX_UPLOAD_KB * 2),
+            'file'       => self::copyFileRules(),
             'signatures' => 'nullable|integer|min:1',
             'version'    => 'nullable|integer|min:1',
         ]);
@@ -65,5 +66,25 @@ class SignatureController extends Controller
             'signed_file_path'       => $attachment->signed_file_path,
             'signed_copy_signatures' => $attachment->signed_copy_signatures,
         ]);
+    }
+
+    /**
+     * PDFs and photos are stamped into a PDF; Word files stay Word files with the signatures added. The type is read
+     * from the content (SignedCopyFile), not with the "mimes" rule, which refuses re-saved Word files.
+     *
+     * @return array<int, mixed>
+     */
+    private static function copyFileRules(): array
+    {
+        return [
+            'required',
+            'file',
+            'max:' . (StoreDocumentRequest::APP_MAX_UPLOAD_KB * 2),
+            function (string $attribute, mixed $value, \Closure $fail) {
+                if (!$value instanceof UploadedFile || SignedCopyFile::kind($value) === null) {
+                    $fail(SignedCopyFile::INVALID);
+                }
+            },
+        ];
     }
 }

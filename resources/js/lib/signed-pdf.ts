@@ -2,8 +2,8 @@
  * Signed copy. Each signatory's HR-registered signature is stamped automatically at the bottom of the last
  * page, side by side in signing order, with their name, position and date underneath. The same layout
  * (signatureBlocks) is drawn over the page in the viewer, so what people see is what the signed PDF carries.
- * PDFs are stamped in place, photos become a one-page PDF stamped in place, and Word files get a Signatures
- * table at the end of the document itself (signed-docx.ts). The copy is rebuilt after every signature and
+ * PDFs are stamped in place, photos become a one-page PDF with the signatures on a band below the picture, and
+ * Word files get a Signatures table at the end of the document itself (signed-docx.ts). The copy is rebuilt after every signature and
  * attached to the document; it is final once it carries every signatory.
  */
 import { degrees, PDFDocument, rgb, StandardFonts } from 'pdf-lib';
@@ -11,7 +11,7 @@ import type { PDFFont, PDFImage, PDFPage } from 'pdf-lib';
 import { csrfHeaders } from '@/lib/csrf';
 import * as pdfjsLib from '@/lib/pdfjs';
 import { documentFileUrl } from '@/lib/document-files';
-import { A4, attachmentsNeedingSignedCopy, BAND_BOTTOM, BLOCK_LAYOUT, signatureBlocks, signersOf, stampableKind, TEXT_SCALE } from '@/lib/signature-layout';
+import { A4, attachmentsNeedingSignedCopy, BAND_BOTTOM, BLOCK_LAYOUT, photoSignatureBand, signatureBlocks, signersOf, stampableKind, TEXT_SCALE } from '@/lib/signature-layout';
 import type { SignableAttachment, SignatureBlock } from '@/lib/signature-layout';
 
 // The layout lives in signature-layout.ts (no pdf-lib), so pages that only show the blocks stay light
@@ -204,10 +204,80 @@ async function stampPdf(
     return pdf.save();
 }
 
+/** EXIF orientation of a JPEG (1 = stored upright; phones often store a portrait photo sideways with 6 or 8) */
+function jpegOrientation(bytes: ArrayBuffer): number {
+    try {
+        const view = new DataView(bytes);
+
+        if (view.getUint16(0) !== 0xffd8) {
+            return 1;
+        }
+
+        for (let offset = 2; offset + 4 <= view.byteLength; ) {
+            const marker = view.getUint16(offset);
+
+            // Start of the picture data, or not a marker: no orientation found
+            if (marker === 0xffda || (marker & 0xff00) !== 0xff00) {
+                return 1;
+            }
+
+            // APP1 "Exif": the orientation tag (0x0112) is in the first image directory
+            if (marker === 0xffe1 && view.getUint32(offset + 4) === 0x45786966) {
+                const tiff = offset + 10;
+                const little = view.getUint16(tiff) === 0x4949;
+                const directory = tiff + view.getUint32(tiff + 4, little);
+                const entries = view.getUint16(directory, little);
+
+                for (let i = 0; i < entries; i++) {
+                    const entry = directory + 2 + i * 12;
+
+                    if (view.getUint16(entry, little) === 0x0112) {
+                        return view.getUint16(entry + 8, little);
+                    }
+                }
+
+                return 1;
+            }
+
+            offset += 2 + view.getUint16(offset + 2);
+        }
+    } catch {
+        // A damaged header: treat the photo as upright
+    }
+
+    return 1;
+}
+
+/**
+ * The photo as people see it. Browsers turn a JPEG by its EXIF orientation, a PDF does not: a portrait phone photo
+ * would come out sideways in the signed copy, so it is redrawn upright first. Other photos are kept byte for byte.
+ */
+async function uprightPhoto(bytes: ArrayBuffer): Promise<ArrayBuffer> {
+    if (jpegOrientation(bytes) <= 1) {
+        return bytes;
+    }
+
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }), { imageOrientation: 'from-image' });
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+
+    return blob ? blob.arrayBuffer() : bytes;
+}
+
+/**
+ * A photo becomes a one-page PDF: the picture A4-wide at the top, untouched, and the page extended below it by a
+ * white band carrying the signatures (photoSignatureBand), so nothing is stamped over the picture and the
+ * signatures print clearly.
+ */
 async function stampImage(
-    bytes: ArrayBuffer,
+    original: ArrayBuffer,
     blocks: SignatureBlock[],
 ): Promise<Uint8Array> {
+    const bytes = await uprightPhoto(original);
     const pdf = await PDFDocument.create();
     // The file signature, not the extension, decides the format (a .jpg can be a renamed PNG)
     const head = new Uint8Array(bytes.slice(0, 2));
@@ -215,26 +285,35 @@ async function stampImage(
         head[0] === 0x89 && head[1] === 0x50
             ? await pdf.embedPng(bytes)
             : await pdf.embedJpg(bytes);
-    const size = {
-        width: A4.width,
-        height: (A4.width * base.height) / base.width,
-    };
-    const page = pdf.addPage([size.width, size.height]);
+    const band = photoSignatureBand(blocks);
+    const width = A4.width;
+    const pictureHeight = (width * base.height) / base.width;
+    const page = pdf.addPage([width, pictureHeight + band.height]);
     page.drawImage(base, {
         x: 0,
-        y: 0,
-        width: size.width,
-        height: size.height,
+        y: band.height,
+        width,
+        height: pictureHeight,
     });
-    await drawBlocks(
-        pdf,
-        page,
-        blocks,
-        size,
-        (x, y) => [x, size.height - y],
-        0,
-        await embedFonts(pdf),
-    );
+
+    if (band.height > 0) {
+        // A hairline where the picture ends and the signature band begins
+        page.drawLine({
+            start: { x: 0, y: band.height },
+            end: { x: width, y: band.height },
+            thickness: 0.5,
+            color: rgb(0.8, 0.82, 0.85),
+        });
+        await drawBlocks(
+            pdf,
+            page,
+            band.blocks,
+            { width, height: band.height },
+            (x, y) => [x, band.height - y],
+            0,
+            await embedFonts(pdf),
+        );
+    }
 
     return pdf.save();
 }

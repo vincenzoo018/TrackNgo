@@ -402,8 +402,8 @@ class DocumentRouteTest extends TestCase
     {
         $this->fileExternal([$this->stop($this->mayor, true), $this->stop($this->engineer, true)]);
         $doc = $this->latest();
-        $copy = fn (User $who, int $count, string $name = 'signed.pdf', string $mime = 'application/pdf') => $this->actingAs($who)
-            ->postJson("/documents/{$doc->document_id}/signed-copy", ['file' => UploadedFile::fake()->create($name, 20, $mime), 'signatures' => $count]);
+        $copy = fn (User $who, int $count) => $this->actingAs($who)
+            ->postJson("/documents/{$doc->document_id}/signed-copy", ['file' => UploadedFile::fake()->createWithContent('signed.pdf', "%PDF-1.4 signed {$count}"), 'signatures' => $count]);
 
         // Nothing to stamp before the first signature
         $copy($this->mayor, 1)->assertStatus(422);
@@ -441,8 +441,9 @@ class DocumentRouteTest extends TestCase
         $doc = $this->latest();
         $this->approve($this->mayor, $doc);
 
+        // (saved again by the browser: PHP's type detection no longer calls it Word, the content check does)
         $this->actingAs($this->mayor)->postJson("/documents/{$doc->document_id}/signed-copy", [
-            'file'       => UploadedFile::fake()->create('Signed_request.docx', 20, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+            'file'       => $this->wordFile('Signed_request.docx', 'Signed', 20000),
             'signatures' => 1,
         ])->assertOk();
 
