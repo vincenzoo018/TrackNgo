@@ -43,7 +43,9 @@ class SignatureService implements SignatureServiceInterface
             $signingFor = $designation->official;
         }
         if (!$signatory) {
-            return null;
+            // Already signed this version (a re-check after a correction that kept the main file): the files they
+            // tick now, such as a supporting file attached with the correction, get that same signature
+            return $this->extendSignatureToFiles($document, $actor, $ipAddress, $attachmentIds);
         }
 
         if (empty($actor->signature)) {
@@ -294,6 +296,66 @@ class SignatureService implements SignatureServiceInterface
             $attachment->setAttribute('stampable', $attachment->isStampable());
             $attachment->setAttribute('signature_ids', $current[$attachment->attachment_id] ?? []);
             $attachment->setAttribute('signed_before', $chosenBefore((int) $attachment->attachment_id));
+        });
+    }
+
+    /**
+     * A signer whose signature is already on the current version ticks supporting files on "Sign & Approve" again
+     * (they re-check a correction that only attached or edited supporting files): their existing signature is put on
+     * the ticked files that do not carry it yet. Only the person who made that signature extends it, so an official
+     * never stamps the signature their Officer-in-Charge gave. The browser then rebuilds those files' signed copies.
+     */
+    private function extendSignatureToFiles(Document $document, User $actor, ?string $ipAddress, array $attachmentIds): ?DigitalSignature
+    {
+        if ($attachmentIds === []) {
+            return null;
+        }
+
+        $officialId = app(OicService::class)->designationFor($document, $actor)?->designating_user_id;
+        $signature = DigitalSignature::whereIn('signature_id', $document->signatories()
+            ->whereIn('user_id', array_filter([$actor->id, $officialId]))
+            ->whereNotNull('signed_at')
+            ->whereNotNull('signature_id')
+            ->pluck('signature_id'))
+            ->where('signed_by_user_id', $actor->id)
+            ->orderByDesc('signature_id')
+            ->first();
+        if (!$signature) {
+            return null;
+        }
+
+        $already = $signature->attachments()->pluck('document_attachments.attachment_id')->map(fn ($id) => (int) $id)->all();
+        $newFiles = $this->signableAttachments($document, $attachmentIds)
+            ->reject(fn (DocumentAttachment $file) => in_array((int) $file->attachment_id, $already, true))
+            ->values();
+        if ($newFiles->isEmpty()) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($document, $actor, $ipAddress, $signature, $newFiles) {
+            $disk = Storage::disk(Document::FILE_DISK);
+            foreach ($newFiles as $file) {
+                $signature->attachments()->attach($file->attachment_id, [
+                    'file_hash' => $disk->exists($file->file_path) ? hash_file('sha256', $disk->path($file->file_path)) : null,
+                ]);
+            }
+
+            $role = $actor->role?->role_name;
+            $count = $newFiles->count();
+            $version = $document->currentRevision()->value('version_number');
+
+            $this->auditTrailService->logDocumentAction(
+                document: $document,
+                action: 'Digital Signature Stamped',
+                description: "Registered signature of {$actor->name}" . ($role ? " ({$role})" : '')
+                    . ', already on the main document' . ($version > 1 ? " (Version {$version})" : '')
+                    . ", stamped on {$count} more supporting file" . ($count === 1 ? '' : 's')
+                    . ' (' . $newFiles->pluck('file_name')->implode(', ') . ').',
+                actor: $actor,
+                ipAddress: $ipAddress
+            );
+
+            return $signature;
         });
     }
 

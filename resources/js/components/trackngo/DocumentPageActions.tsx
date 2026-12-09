@@ -1,3 +1,4 @@
+import { usePage } from '@inertiajs/react';
 import { lazy, Suspense } from 'react';
 import type { ReactNode } from 'react';
 import { ConfirmActionModal } from '@/components/trackngo/ConfirmActionModal';
@@ -212,6 +213,12 @@ type DocumentPageViewProps = {
 export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, onEndorse, onReturn, onConfirm }: DocumentPageViewProps) {
     const { doc, confirmState, successState } = page;
     const signFiles = signableFiles(page.attachments);
+    // Signed this version already (a re-check): those files keep the signature, the others may still get it
+    const me = String(usePage<any>().props.auth?.user?.id ?? '');
+    const mySignatureIds = (doc.signatories || [])
+        .filter((s: any) => s.signed_at && s.signature_id && String(s.signature?.signed_by_user_id ?? s.user_id) === me)
+        .map((s: any) => Number(s.signature_id));
+    const signedByMe = signFiles.filter((f) => (f.signature_ids ?? []).some((id) => mySignatureIds.includes(Number(id)))).map((f) => f.attachment_id);
     // The main file's own name (the current version), shown first and locked in the Sign & Approve choice
     const mainFileName: string = doc.revision_info?.versions?.find((v: any) => v.is_current)?.file_name || doc.title || doc.reference_number;
     // Editing in the system: the reviewers' anchored comments guide it
@@ -263,6 +270,8 @@ export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, o
                     identifier={doc.reference_number}
                     mainLabel={mainFileName}
                     files={signFiles}
+                    mainSigned={mySignatureIds.length > 0}
+                    locked={signedByMe}
                     selected={page.stampAttachments}
                     onChange={page.setStampAttachments}
                     message={confirmState.message}

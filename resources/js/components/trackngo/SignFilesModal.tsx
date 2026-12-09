@@ -7,6 +7,8 @@ const fileIcon = (name: string) => (/\.(png|jpe?g)$/i.test(name) ? ImageIcon : F
 /**
  * "Sign & Approve" on a document with supporting files: the signer ticks which files get their signature. The main
  * document is always signed (ticked and locked); the supporting files start ticked when an earlier signer chose them.
+ * Re-checking a correction they already signed, the signer's signature stays on the files that carry it (locked) and
+ * goes on the other files they tick, such as one attached with the correction.
  */
 export function SignFilesModal({
     isOpen,
@@ -15,6 +17,8 @@ export function SignFilesModal({
     identifier,
     mainLabel,
     files,
+    mainSigned = false,
+    locked = [],
     selected,
     onChange,
     message,
@@ -29,6 +33,10 @@ export function SignFilesModal({
     mainLabel: string;
     /** The supporting files that can be signed */
     files: SignableAttachment[];
+    /** The signer's signature is already on the current version of the main document */
+    mainSigned?: boolean;
+    /** Supporting files that already carry the signer's signature */
+    locked?: number[];
     selected: number[];
     onChange: (selected: number[]) => void;
     /** Where it goes next */
@@ -36,9 +44,15 @@ export function SignFilesModal({
     confirmText: string;
     isLoading?: boolean;
 }) {
-    const toggle = (id: number) => onChange(selected.includes(id) ? selected.filter((s) => s !== id) : [...selected, id]);
-    const allTicked = files.length > 0 && files.every((f) => selected.includes(f.attachment_id));
-    const count = 1 + selected.length;
+    const isLocked = (id: number) => locked.includes(id);
+    const isTicked = (id: number) => isLocked(id) || selected.includes(id);
+    const toggle = (id: number) => {
+        if (!isLocked(id)) {
+            onChange(selected.includes(id) ? selected.filter((s) => s !== id) : [...selected, id]);
+        }
+    };
+    const allTicked = files.length > 0 && files.every((f) => isTicked(f.attachment_id));
+    const count = 1 + files.filter((f) => isTicked(f.attachment_id)).length;
     const row = 'flex items-center gap-3 rounded-lg border px-3 py-2.5';
 
     return (
@@ -75,7 +89,7 @@ export function SignFilesModal({
                     <p className="text-[14px] font-medium text-slate-800">Stamp my signature on:</p>
                     <button
                         type="button"
-                        onClick={() => onChange(allTicked ? [] : files.map((f) => f.attachment_id))}
+                        onClick={() => onChange(allTicked ? [...locked] : files.map((f) => f.attachment_id))}
                         disabled={isLoading}
                         className="text-[13px] font-medium text-[var(--tng-blue-600)] hover:underline disabled:opacity-50"
                     >
@@ -90,26 +104,35 @@ export function SignFilesModal({
                         <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-slate-900" title={mainLabel}>{mainLabel}</span>
                         <span className="flex shrink-0 items-center gap-1 text-[12px] text-slate-500">
                             <Lock className="h-3 w-3" />
-                            Main document
+                            {mainSigned ? 'Main document · Signed' : 'Main document'}
                         </span>
                     </li>
                     {files.map((file) => {
                         const Icon = fileIcon(file.file_name);
-                        const checked = selected.includes(file.attachment_id);
+                        const fileLocked = isLocked(file.attachment_id);
+                        const checked = isTicked(file.attachment_id);
+                        const tone = fileLocked
+                            ? 'border-slate-200 bg-slate-50'
+                            : checked ? 'cursor-pointer border-blue-200 bg-blue-50/60' : 'cursor-pointer border-slate-200 hover:bg-slate-50';
 
                         return (
                             <li key={file.attachment_id}>
-                                <label className={`${row} cursor-pointer transition-colors ${checked ? 'border-blue-200 bg-blue-50/60' : 'border-slate-200 hover:bg-slate-50'}`}>
+                                <label className={`${row} transition-colors ${tone}`}>
                                     <input
                                         type="checkbox"
                                         checked={checked}
                                         onChange={() => toggle(file.attachment_id)}
-                                        disabled={isLoading}
+                                        disabled={isLoading || fileLocked}
                                         className="h-4 w-4 accent-[var(--tng-blue-600)]"
                                     />
                                     <Icon className="h-4 w-4 shrink-0 text-slate-500" />
                                     <span className="min-w-0 flex-1 truncate text-[14px] text-slate-800" title={file.file_name}>{file.file_name}</span>
-                                    {(file.signature_ids?.length ?? 0) > 0 && (
+                                    {fileLocked ? (
+                                        <span className="flex shrink-0 items-center gap-1 text-[12px] text-slate-500">
+                                            <Lock className="h-3 w-3" />
+                                            Signed
+                                        </span>
+                                    ) : (file.signature_ids?.length ?? 0) > 0 && (
                                         <span className="shrink-0 text-[12px] text-slate-500">
                                             {file.signature_ids!.length} signed
                                         </span>

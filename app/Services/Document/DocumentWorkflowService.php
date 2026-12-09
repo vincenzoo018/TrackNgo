@@ -440,6 +440,8 @@ class DocumentWorkflowService
             actor: $actor,
             ipAddress: $ip
         );
+        // Final approval: only the approved files are kept (earlier versions, edited files' old versions, drafts)
+        app(VersionCleanupService::class)->keepLatestOnly($document, $actor, $ip);
 
         \App\Services\NotificationService::triggerDocumentReceiptNotification(
             document: $document,
@@ -514,6 +516,7 @@ class DocumentWorkflowService
             actor: $actor,
             ipAddress: $ip
         );
+        app(VersionCleanupService::class)->keepLatestOnly($document, $actor, $ip);
 
         if ($sender && (int) $sender->id !== (int) $actor->id) {
             \App\Services\NotificationService::triggerDocumentReceiptNotification(
@@ -547,6 +550,7 @@ class DocumentWorkflowService
             actor: $actor,
             ipAddress: $ip
         );
+        app(VersionCleanupService::class)->keepLatestOnly($document, $actor, $ip);
 
         $this->smsNotifier->documentReleased($document);
         $this->emailNotifier->documentReleased($document);
@@ -579,6 +583,8 @@ class DocumentWorkflowService
             'ip_address'   => '127.0.0.1',
             'timestamp'    => now(),
         ]);
+
+        app(VersionCleanupService::class)->keepLatestOnly($document);
 
         $this->smsNotifier->documentReleased($document, true);
         $this->emailNotifier->documentReleased($document, true);
