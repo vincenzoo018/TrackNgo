@@ -141,7 +141,8 @@ export function SignatoriesPanel({
                                                         {onViewFile ? (
                                                             <button
                                                                 type="button"
-                                                                onClick={() => onViewFile(a.signed_file_path ? `attsigned-${a.attachment_id}` : `att-${a.attachment_id}`)}
+                                                                // (a finished document's signed copy is the file itself)
+                                                                onClick={() => onViewFile(a.signed_file_path && a.signed_file_path !== a.file_path ? `attsigned-${a.attachment_id}` : `att-${a.attachment_id}`)}
                                                                 className="inline break-all text-left font-medium text-[#0066cc] hover:underline"
                                                             >
                                                                 {a.file_name}

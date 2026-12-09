@@ -167,9 +167,13 @@ export function DocumentDetailView({
     const currentVersion = Number(revisionInfo?.current) || 1;
     const earlierVersions: DocumentVersion[] = (revisionInfo?.versions || []).filter((v: DocumentVersion) => !v.is_current);
 
+    // A finished document keeps its signed copy in place of the unsigned original: then the file is listed once
+    const mainIsSigned = Boolean(doc.signed_file_path) && doc.signed_file_path === doc.attachment_path;
+    const mainLabel = currentVersion > 1 ? `Main Document (Version ${currentVersion})` : 'Main Document';
+
     // Main document plus files attached later (e.g. corrections for a returned document) and earlier versions
     const files: { key: string; label: string; url: string; attachmentId: number | null; revisionId?: number; signedCopy?: boolean }[] = [
-        ...(doc.signed_file_path ? [{
+        ...(doc.signed_file_path && !mainIsSigned ? [{
             key: 'signed',
             label: Number(doc.signed_copy_signatures || 0) >= signatures.total
                 ? 'Final Signed Copy'
@@ -179,14 +183,22 @@ export function DocumentDetailView({
         }] : []),
         ...(doc.attachment_path ? [{
             key: 'main',
-            label: currentVersion > 1 ? `Main Document (Version ${currentVersion})` : 'Main Document',
+            label: mainIsSigned ? `${mainLabel} — Signed` : mainLabel,
             url: documentFileUrl(doc.document_id, 'main', doc.attachment_path)!,
             attachmentId: null,
+            signedCopy: mainIsSigned,
         }] : []),
         ...attachments
             // An edited supporting file replaces its earlier version in the list (that one is listed further down)
             .filter((a: any) => a.file_path && !a.superseded_at)
-            .flatMap((a: any) => [
+            .flatMap((a: any) => a.signed_file_path && a.signed_file_path === a.file_path ? [{
+                // Finished: the signed copy took the place of the original
+                key: `att-${a.attachment_id}`,
+                label: `${a.file_name} — Signed`,
+                url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!,
+                attachmentId: a.attachment_id as number,
+                signedCopy: true,
+            }] : [
                 // A supporting file signers chose to sign: its stamped copy first, then the untouched original
                 ...(a.signed_file_path && (a.signature_ids?.length ?? 0) > 0 ? [{
                     key: `attsigned-${a.attachment_id}`,
@@ -273,7 +285,7 @@ export function DocumentDetailView({
     // "Go to signatures": open the signed copy (or the main file) at the place the signatures are stamped
     const [signatureJump, setSignatureJump] = useState(0);
     const goToSignatures = () => {
-        showFile(doc.signed_file_path ? 'signed' : 'main');
+        showFile(doc.signed_file_path && !mainIsSigned ? 'signed' : 'main');
         setSignatureJump(n => n + 1);
     };
 
@@ -672,7 +684,9 @@ export function DocumentDetailView({
                         {signatures.required && activeFile?.key === 'main' && mainKind !== 'other' && (
                             <p className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2.5 text-[13px] text-slate-600">
                                 <PenLine className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                                Signatures are stamped at the bottom of the last page ({signatures.signed} of {signatures.total} stamped).
+                                {mainKind === 'image'
+                                    ? 'Signatures are added on a band below the picture'
+                                    : 'Signatures are stamped at the bottom of the last page'} ({signatures.signed} of {signatures.total} stamped).
                             </p>
                         )}
                         <div id="tng-document-viewer" className="p-4 scroll-mt-4">
@@ -684,7 +698,8 @@ export function DocumentDetailView({
                                 attachmentId={activeFile?.attachmentId ?? null}
                                 revisionId={activeFile?.revisionId ?? null}
                                 downloadVariant={activeFile?.key === 'signed' || activeFile?.signedCopy ? 'signed' : null}
-                                signatureBlocks={signatures.required && activeFile?.key === 'main' && mainKind !== 'other' ? blocks : []}
+                                // (the original is shown with where the signatures go; a signed copy carries them already)
+                                signatureBlocks={signatures.required && activeFile?.key === 'main' && !mainIsSigned && mainKind !== 'other' ? blocks : []}
                                 jumpToEndKey={signatureJump}
                                 onOcrText={activeFile?.key === 'main' && !isHidden ? saveOcrText : undefined}
                                 // Page numbers of the main document (or its signed copy, same pages) only

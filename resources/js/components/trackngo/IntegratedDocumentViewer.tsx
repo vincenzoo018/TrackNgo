@@ -33,6 +33,7 @@ import { csrfHeaders } from '@/lib/csrf';
 import { extractTextFromUrl, readPdfArea } from '@/lib/ocr';
 // Legacy PDF.js build with the bundled worker (see lib/pdfjs.ts)
 import * as pdfjsLib from '@/lib/pdfjs';
+import { A4, photoSignatureBand } from '@/lib/signature-layout';
 import type { SignatureBlock } from '@/lib/signature-layout';
 import { cn } from '@/lib/utils';
 
@@ -398,6 +399,11 @@ export default function IntegratedDocumentViewer({
     const kind = detectFileKind(url);
     const isPdf = kind === 'pdf';
     const canZoom = kind === 'pdf' || kind === 'image' || kind === 'docx';
+    // A photo is signed on a band below the picture (as its signed copy is), never over it
+    const photoBand = useMemo(
+        () => (kind === 'image' && signatureBlocks.length > 0 ? photoSignatureBand(signatureBlocks) : null),
+        [kind, signatureBlocks],
+    );
     // Text read by "Scan Text" for this file replaces the stored text until the page reloads
     const [scannedText, setScannedText] = useState<{ url: string; text: string } | null>(null);
     const ocrText = scannedText && scannedText.url === url ? scannedText.text : storedOcrText;
@@ -1583,23 +1589,33 @@ export default function IntegratedDocumentViewer({
                 {/* Image */}
                 {kind === 'image' && url && !loadError && (
                     <div className={cn('w-full self-start', (!showFile || viewMode === 'text') && 'hidden')}>
-                        <div className="relative mx-auto" style={{ width: `${zoomPercent}%`, maxWidth: 'none' }}>
-                            <img
-                                src={url}
-                                alt={fileName}
-                                onLoad={() => markLoaded(url)}
-                                onError={() => markLoaded(url, 'The image is missing from storage or could not be loaded.')}
-                                className="block w-full bg-white shadow-xl rounded-[4px] border border-slate-300"
-                            />
-                            {signatureBlocks.length > 0 && <SignatureStampLayer blocks={signatureBlocks} />}
-                            {showChanges && changeRegions.map((r, i) => (
-                                <div
-                                    key={`change-${i}`}
-                                    className="tng-change-box pointer-events-none absolute"
-                                    style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
-                                    title="Changed in the correction"
+                        <div className="mx-auto rounded-[4px] shadow-xl" style={{ width: `${zoomPercent}%`, maxWidth: 'none' }}>
+                            <div className="relative">
+                                <img
+                                    src={url}
+                                    alt={fileName}
+                                    onLoad={() => markLoaded(url)}
+                                    onError={() => markLoaded(url, 'The image is missing from storage or could not be loaded.')}
+                                    className={cn('block w-full bg-white rounded-[4px] border border-slate-300', photoBand && 'rounded-b-none')}
                                 />
-                            ))}
+                                {showChanges && changeRegions.map((r, i) => (
+                                    <div
+                                        key={`change-${i}`}
+                                        className="tng-change-box pointer-events-none absolute"
+                                        style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
+                                        title="Changed in the correction"
+                                    />
+                                ))}
+                            </div>
+                            {/* The page extended below the picture, where the signatures go (as in the signed copy) */}
+                            {photoBand && (
+                                <div
+                                    className="relative w-full rounded-b-[4px] border border-t-0 border-slate-300 bg-white"
+                                    style={{ aspectRatio: `${A4.width} / ${photoBand.height}` }}
+                                >
+                                    <SignatureStampLayer blocks={photoBand.blocks} />
+                                </div>
+                            )}
                         </div>
                     </div>
                 )}

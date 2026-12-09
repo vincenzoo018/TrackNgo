@@ -8,10 +8,13 @@ use App\Models\DigitalSignature;
 use App\Models\Document;
 use App\Models\DocumentAttachment;
 use App\Models\User;
+use App\Services\Document\VersionCleanupService;
 use App\Services\Oic\OicService;
+use App\Support\SignedCopyFile;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class SignatureService implements SignatureServiceInterface
@@ -125,6 +128,20 @@ class SignatureService implements SignatureServiceInterface
         });
     }
 
+    /**
+     * Store a signed copy under the extension of what it really is (read from its content: store() would guess
+     * from libmagic, which calls a re-saved Word file "application/octet-stream" and names it .bin)
+     */
+    private static function storeCopy(UploadedFile $file, string $directory): string
+    {
+        $kind = SignedCopyFile::kind($file);
+        if ($kind === null) {
+            throw ValidationException::withMessages(['file' => SignedCopyFile::INVALID]);
+        }
+
+        return $file->storeAs($directory, Str::random(40) . '.' . $kind, Document::FILE_DISK);
+    }
+
     public function storeSignedCopy(int $documentId, UploadedFile $file, User $actor, ?string $ipAddress = null, ?int $signatureCount = null, ?int $version = null): Document
     {
         $document = Document::findOrFail($documentId);
@@ -145,7 +162,7 @@ class SignatureService implements SignatureServiceInterface
             throw ValidationException::withMessages(['file' => 'Only people who can open this document can generate its signed copy.']);
         }
 
-        $path = $file->store('documents/signed', Document::FILE_DISK);
+        $path = self::storeCopy($file, 'documents/signed');
         $final = $signatureCount >= $total;
 
         try {
@@ -168,6 +185,8 @@ class SignatureService implements SignatureServiceInterface
                 }
 
                 $previous = $locked->signed_file_path;
+                // (a finished document's signed copy can be its file itself: that one is never deleted)
+                $previous = $previous === $locked->attachment_path ? null : $previous;
                 $locked->update(['signed_file_path' => $path, 'signed_copy_signatures' => $signatureCount]);
 
                 $this->auditTrailService->logDocumentAction(
@@ -192,6 +211,10 @@ class SignatureService implements SignatureServiceInterface
         } elseif ($replaced['previous'] && $replaced['previous'] !== $path) {
             // The newer copy carries every earlier signature too
             Storage::disk(Document::FILE_DISK)->delete($replaced['previous']);
+        }
+        // The final copy of a document that is already closed takes the place of the unsigned original
+        if ($replaced !== false && $final) {
+            app(VersionCleanupService::class)->signedCopiesReplaceOriginals($document, $actor, $ipAddress);
         }
 
         return $document->refresh();
@@ -219,7 +242,7 @@ class SignatureService implements SignatureServiceInterface
             throw ValidationException::withMessages(['file' => 'The signed copy does not match the signatures on record. Reload the page and try again.']);
         }
 
-        $path = $file->store('attachments/signed', Document::FILE_DISK);
+        $path = self::storeCopy($file, 'attachments/signed');
 
         try {
             $replaced = DB::transaction(function () use ($document, $attachment, $path, $actor, $ipAddress, $signatureCount, $version) {
@@ -237,6 +260,7 @@ class SignatureService implements SignatureServiceInterface
                 }
 
                 $previous = $lockedFile->signed_file_path;
+                $previous = $previous === $lockedFile->file_path ? null : $previous;
                 $lockedFile->update(['signed_file_path' => $path, 'signed_copy_signatures' => $signatureCount]);
 
                 $this->auditTrailService->logDocumentAction(
@@ -259,6 +283,9 @@ class SignatureService implements SignatureServiceInterface
             Storage::disk(Document::FILE_DISK)->delete($path);
         } elseif ($replaced['previous'] && $replaced['previous'] !== $path) {
             Storage::disk(Document::FILE_DISK)->delete($replaced['previous']);
+        }
+        if ($replaced !== false) {
+            app(VersionCleanupService::class)->signedCopiesReplaceOriginals($document, $actor, $ipAddress);
         }
 
         return $attachment->refresh();
@@ -365,7 +392,9 @@ class SignatureService implements SignatureServiceInterface
      */
     public function clearSupportingSignedCopies(Document $document): int
     {
-        $files = DocumentAttachment::where('document_id', $document->document_id)->whereNotNull('signed_file_path')->get();
+        // (a copy that became the file itself, on a finished document, is never cleared)
+        $files = DocumentAttachment::where('document_id', $document->document_id)->whereNotNull('signed_file_path')
+            ->whereColumn('signed_file_path', '!=', 'file_path')->get();
         $paths = $files->pluck('signed_file_path')->filter()->values()->all();
         foreach ($files as $file) {
             $file->update(['signed_file_path' => null, 'signed_copy_signatures' => 0]);
@@ -383,7 +412,7 @@ class SignatureService implements SignatureServiceInterface
      *
      * @return array<int, list<int>>
      */
-    private function currentSignatureIds(Document $document): array
+    public function currentSignatureIds(Document $document): array
     {
         $current = $document->signatories()->whereNotNull('signature_id')->pluck('signature_id');
         if ($current->isEmpty()) {

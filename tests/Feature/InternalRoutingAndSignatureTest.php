@@ -302,10 +302,10 @@ class InternalRoutingAndSignatureTest extends TestCase
         $this->assertTrue(\App\Models\SystemNotification::where('user_id', $this->sender->id)->where('title', 'Document Approved & Completed')->exists());
 
         // The first signed copy attached is kept (other open browsers building it too are ignored)
-        $this->postJson("/documents/{$id}/signed-copy", ['file' => UploadedFile::fake()->create('signed.pdf', 30, 'application/pdf')])->assertOk();
+        $this->postJson("/documents/{$id}/signed-copy", ['file' => UploadedFile::fake()->createWithContent('signed.pdf', '%PDF-1.4 signed')])->assertOk();
         $signedPath = $doc->refresh()->signed_file_path;
         Storage::disk('local')->assertExists($signedPath);
-        $this->actingAs($this->sender)->postJson("/documents/{$id}/signed-copy", ['file' => UploadedFile::fake()->create('again.pdf', 30, 'application/pdf')])->assertOk();
+        $this->actingAs($this->sender)->postJson("/documents/{$id}/signed-copy", ['file' => UploadedFile::fake()->createWithContent('again.pdf', '%PDF-1.4 again')])->assertOk();
         $this->assertSame($signedPath, $doc->refresh()->signed_file_path);
         $this->assertSame(1, \App\Models\AuditTrail::where('document_id', $id)->where('action', 'Final Signed Copy Generated')->count());
 

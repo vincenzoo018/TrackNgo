@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useForm, usePage } from '@inertiajs/react';
 import { toast } from 'sonner';
-import { Plus, ScanLine, Loader2, FileText, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, X, Paperclip, Printer, Tag } from 'lucide-react';
+import { Plus, ScanLine, Loader2, FileText, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, X, Paperclip, Printer, Tag, ClipboardCheck, ArrowLeft } from 'lucide-react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { ClientInfoSection, ClientInfo, EMPTY_CLIENT, validateClient } from '@/components/trackngo/ClientInfoSection';
 import type { DigitizedDocument } from '@/lib/ocr';
@@ -132,7 +132,9 @@ export default function CreateDocumentModal({
     const [searchable, setSearchable] = useState(false);
     const [isUrgent, setIsUrgent] = useState(false);
     const [isConfidential, setIsConfidential] = useState(false);
-    const [step, setStep] = useState<'form' | 'success'>('form');
+    // The form, then a read-only look at everything that will be submitted, then the result
+    const [step, setStep] = useState<'form' | 'review' | 'success'>('form');
+    const bodyRef = useRef<HTMLDivElement>(null);
     const [trackingNumber, setTrackingNumber] = useState('');
     const [createdDoc, setCreatedDoc] = useState<CreatedDocument | null>(null);
     const [submitError, setSubmitError] = useState<string | null>(null);
@@ -201,8 +203,8 @@ export default function CreateDocumentModal({
         [next[index], next[target]] = [next[target], next[index]];
         setData('route', next);
     };
-    const toggleSigns = (index: number) =>
-        setData('route', data.route.map((stop, i) => (i === index ? { ...stop, signs: !stop.signs } : stop)));
+    const setSigns = (index: number, signs: boolean) =>
+        setData('route', data.route.map((stop, i) => (i === index ? { ...stop, signs } : stop)));
     const anyoneSigns = data.route.some(stop => stop.signs);
     // Server errors for the route arrive as route, route.N.user_id, signatories or forward_to
     const routeError = fieldErrors.route
@@ -385,8 +387,18 @@ export default function CreateDocumentModal({
         clearErrors();
         const clientErrors = validateBeforeSubmit();
         if (Object.keys(clientErrors).length > 0) {
+            setStep('form');
             setError(clientErrors as any);
             reportProblems(Object.values(clientErrors));
+
+            return;
+        }
+
+        // First a read-only look at everything that will be submitted; it is submitted from there
+        if (step === 'form') {
+            setStep('review');
+            bodyRef.current?.scrollTo({ top: 0 });
+
             return;
         }
 
@@ -407,6 +419,8 @@ export default function CreateDocumentModal({
                 setStep('success');
             },
             onError: (serverErrors) => {
+                // Back to the form, where each refused field shows its message
+                setStep('form');
                 // Client field messages already name the field ("The first name field is required.")
                 reportProblems(Object.entries(serverErrors)
                     .map(([field, message]) => field.startsWith('client.') ? message : `${FIELD_LABELS[field.split('.')[0]] ?? field}: ${message}`));
@@ -721,8 +735,8 @@ export default function CreateDocumentModal({
                             ? 'The people the paper goes to, in order. Each one scans the QR on receipt, then forwards it. After the last person it comes back to Receiving for release to the client.'
                             : 'The people the paper goes to, in order. Each one scans the QR on receipt, then forwards it. The last person completes it.')
                         : isReceivingClerk
-                            ? 'The people this document goes to, in order. Each one approves (and signs, if ticked); it then moves to the next person automatically. After the last person it comes back to Receiving for release to the client.'
-                            : 'The people this document goes to, in order. Each one approves (and signs, if ticked); it then moves to the next person automatically. After the last person it is completed and returned to you.'}
+                            ? 'The people this document goes to, in order. Each one approves (and signs, if set to Signs); it then moves to the next person automatically. After the last person it comes back to Receiving for release to the client.'
+                            : 'The people this document goes to, in order. Each one approves (and signs, if set to Signs); it then moves to the next person automatically. After the last person it is completed and returned to you.'}
                 </p>
 
                 {data.route.length > 0 && (
@@ -744,19 +758,16 @@ export default function CreateDocumentModal({
                                         </p>
                                     </div>
                                     {!me && !paperOnly && (
-                                        <label
-                                            className="flex items-center gap-1.5 rounded-md border border-[var(--tng-slate-200)] bg-white px-2 py-1 text-[11px] font-medium text-[var(--tng-slate-700)] cursor-pointer"
-                                            title={user?.has_signature ? 'Stamp their registered signature when they approve' : 'No registered signature yet (HR adds it); this person can only review'}
+                                        <select
+                                            value={stop.signs ? 'signs' : 'reviews'}
+                                            onChange={e => setSigns(index, e.target.value === 'signs')}
+                                            aria-label={`What ${user ? personName(user) : 'this person'} does`}
+                                            title={user?.has_signature ? 'Signs: their registered signature is stamped when they approve' : 'No registered signature yet (HR adds it); this person can only review'}
+                                            className="h-7 shrink-0 rounded-md border border-[var(--tng-slate-200)] bg-white px-1.5 text-[12px] font-medium text-[var(--tng-slate-700)] focus:border-[var(--tng-blue-500)] focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
                                         >
-                                            <input
-                                                type="checkbox"
-                                                checked={stop.signs}
-                                                disabled={!user?.has_signature && !stop.signs}
-                                                onChange={() => toggleSigns(index)}
-                                                className="h-3.5 w-3.5 rounded border-[var(--tng-slate-300)] text-[var(--tng-blue-600)] focus:ring-[var(--tng-blue-500)]"
-                                            />
-                                            {stop.signs ? 'Signs' : 'Reviews'}
-                                        </label>
+                                            <option value="reviews">Reviews</option>
+                                            <option value="signs" disabled={!user?.has_signature}>{user?.has_signature ? 'Signs' : 'Signs (no signature)'}</option>
+                                        </select>
                                     )}
                                     <button type="button" onClick={() => moveOnRoute(index, -1)} disabled={index === 0 || me || isMe(data.route[index - 1]?.user_id)} className="rounded p-1 text-[var(--tng-slate-500)] hover:bg-white disabled:opacity-30" title="Earlier on the route">
                                         <ChevronUp className="h-3.5 w-3.5" />
@@ -923,23 +934,125 @@ export default function CreateDocumentModal({
         </>
     );
 
+    // ── Review: everything that will be submitted, read-only, in the order of the form ─────────────
+    const row = (label: string, value: React.ReactNode) => (value === null || value === undefined || value === '' ? null : (
+        <div className="grid grid-cols-1 gap-0.5 py-2 sm:grid-cols-[180px_1fr] sm:gap-4">
+            <dt className="text-xs font-medium text-[var(--tng-slate-500)]">{label}</dt>
+            <dd className="min-w-0 break-words text-sm text-[var(--tng-slate-900)]">{value}</dd>
+        </div>
+    ));
+    const client = data.client;
+    const clientAddress = [client.house_street, client.barangay ? `Brgy. ${client.barangay}` : '', client.city_municipality, client.province].filter(Boolean).join(', ');
+    const originOffice = isReceivingClerk
+        ? 'External Client'
+        : authUser?.department_name || departments.find(d => String(d.department_id) === String(data.department_id))?.department_name || 'Your office';
+    const reviewFiles = data.file ? (
+        <ul className="space-y-1">
+            <li className="flex items-start gap-2">
+                <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tng-blue-600)]" />
+                <span className="min-w-0">
+                    <span className="font-medium">{data.file.name}</span>
+                    <span className="text-[12px] text-[var(--tng-slate-500)]"> · Main document · {megabytes(data.file.size)}{searchable ? ' · Searchable PDF' : ''}</span>
+                </span>
+            </li>
+            {data.attachments.map(file => (
+                <li key={`${file.name}-${file.size}-${file.lastModified}`} className="flex items-start gap-2">
+                    <Paperclip className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tng-slate-400)]" />
+                    <span className="min-w-0">
+                        <span>{file.name}</span>
+                        <span className="text-[12px] text-[var(--tng-slate-500)]"> · Supporting file · {megabytes(file.size)}</span>
+                    </span>
+                </li>
+            ))}
+        </ul>
+    ) : null;
+    const reviewRoute = (
+        <ol className="space-y-1">
+            {data.route.map((stop, index) => {
+                const user = routeUser(stop.user_id);
+
+                return (
+                    <li key={stop.user_id} className="flex items-start gap-2">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--tng-slate-200)] bg-white text-[10px] font-semibold text-[var(--tng-slate-600)]">{index + 1}</span>
+                        <span className="min-w-0 flex-1">
+                            <span className="font-medium">{user ? personName(user) : `User #${stop.user_id}`}</span>
+                            <span className="text-[12px] text-[var(--tng-slate-500)]">
+                                {user?.role_name ? ` · ${user.role_name}` : ''}{user?.department_name ? ` · ${user.department_name}` : ''}
+                            </span>
+                        </span>
+                        {!paperOnly && (
+                            <span className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold ${stop.signs ? 'bg-[var(--tng-blue-50)] text-[var(--tng-blue-700)]' : 'bg-[var(--tng-slate-100)] text-[var(--tng-slate-600)]'}`}>
+                                {isMe(stop.user_id) ? 'Signs as you submit' : stop.signs ? 'Signs' : 'Reviews'}
+                            </span>
+                        )}
+                    </li>
+                );
+            })}
+        </ol>
+    );
+    const reviewSection = (number: number, title: string, rows: React.ReactNode) => (
+        <section>
+            <SectionHeading step={number} title={title} />
+            <dl className="divide-y divide-[var(--tng-slate-100)] sm:pl-7">{rows}</dl>
+        </section>
+    );
+    const review = (
+        <>
+            {reviewSection(1, isReceivingClerk ? 'Document' : 'Document Details', <>
+                {row('Title', data.title)}
+                {row('Document Type', selectedType?.type_name)}
+                {/* A paper-only slip has no file: what the paper bundle holds instead */}
+                {paperOnly ? row('Paper Contents', data.paper_contents) : row('Files', reviewFiles)}
+                {!isReceivingClerk && row('Originating Department', originOffice)}
+                {!isReceivingClerk && row('Sender', authUser?.name)}
+                {!isReceivingClerk && row('Urgent / Rush', isUrgent ? `Yes · ${data.urgency_justification}` : 'No')}
+                {!isReceivingClerk && row('Confidential', isConfidential ? 'Yes' : 'No')}
+            </>)}
+            {isReceivingClerk && reviewSection(2, 'Client Information', <>
+                {row('Client Type', client.client_type)}
+                {row('Name', [client.first_name, client.middle_name, client.last_name, client.suffix].filter(Boolean).join(' '))}
+                {row('Sex', client.sex)}
+                {row('Organization / Company', client.organization)}
+                {row('Address', clientAddress)}
+                {row('Contact Number', client.contact_number)}
+                {row('Email Address', client.email)}
+                {row('ID Presented', client.id_type ? [client.id_type, client.id_number].filter(Boolean).join(' · ') : '')}
+                {row('Mode of Receipt', client.receipt_mode)}
+                {row('Authorized Representative', client.representative_name)}
+                {row('Purpose of Request', client.purpose)}
+            </>)}
+            {reviewSection(isReceivingClerk ? 3 : 2, isReceivingClerk ? 'Routing' : 'Route', <>
+                {isReceivingClerk && row('Originating Department', originOffice)}
+                {isReceivingClerk && row('Received By', authUser?.name)}
+                {row('Route', reviewRoute)}
+                {row('Instructions / Remarks', data.instruction.trim())}
+                {isReceivingClerk && row('Urgent / Rush', isUrgent ? `Yes · ${data.urgency_justification}` : 'No')}
+            </>)}
+        </>
+    );
+
+    const formTitle = paperOnly ? 'Create Routing Slip' : isReceivingClerk ? 'Upload External Document' : 'Submit New Document';
+    const submitButtonClass = 'w-full sm:w-auto flex items-center justify-center gap-2 rounded-lg bg-[var(--tng-blue-600)] px-5 py-2 text-sm font-medium text-white shadow-md shadow-blue-600/25 transition-all hover:bg-[var(--tng-blue-700)] hover:shadow-lg disabled:opacity-70 disabled:cursor-not-allowed';
+
     return (
         <BaseModal
             isOpen={isOpen}
             onClose={onClose}
-            title={step === 'form'
-                ? (paperOnly ? 'Create Routing Slip' : isReceivingClerk ? 'Register External Document' : 'Submit New Document')
-                : (paperOnly ? 'Routing Slip Created' : 'Document Registered')}
+            title={step === 'success' ? (paperOnly ? 'Routing Slip Created' : 'Document Registered') : formTitle}
             identifier={step === 'success' ? trackingNumber : undefined}
-            description={step === 'form'
-                ? (paperOnly
-                    ? 'Paper-only document · print the slip and attach it to the paper'
-                    : isReceivingClerk ? "Record the client's details, upload the document and route it" : 'Upload document and generate routing slip')
-                : 'Official routing slip and tracking QR generated successfully.'}
-            icon={step === 'form' ? <Plus className="h-5 w-5" /> : <CheckCircle2 className="h-5 w-5 text-emerald-600" />}
+            description={step === 'review'
+                ? 'Check the details below before submitting'
+                : step === 'form'
+                    ? (paperOnly
+                        ? 'Paper-only document · print the slip and attach it to the paper'
+                        : isReceivingClerk ? "Record the client's details, upload the document and route it" : 'Upload document and generate routing slip')
+                    : 'Official routing slip and tracking QR generated successfully.'}
+            icon={step === 'success'
+                ? <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                : step === 'review' ? <ClipboardCheck className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
             maxWidth="max-w-3xl"
-            childrenContainerClassName={step === 'form' ? "p-0" : ""}
-            formProps={step === 'form' ? { onSubmit: handleSubmit } : undefined}
+            childrenContainerClassName={step !== 'success' ? "p-0" : ""}
+            formProps={step !== 'success' ? { onSubmit: handleSubmit } : undefined}
             footer={step === 'form' ? (
                 <>
                     <button
@@ -949,30 +1062,43 @@ export default function CreateDocumentModal({
                     >
                         Cancel
                     </button>
-                    <button
-                        type="submit"
-                        disabled={processing || isScanning}
-                        className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-lg bg-[var(--tng-blue-600)] px-5 py-2 text-sm font-medium text-white shadow-md shadow-blue-600/25 transition-all hover:bg-[var(--tng-blue-700)] hover:shadow-lg disabled:opacity-70 disabled:cursor-not-allowed"
-                    >
-                        {processing ? (
-                            <>
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                                Submitting...
-                            </>
-                        ) : isScanning ? (
+                    <button type="submit" disabled={processing || isScanning} className={submitButtonClass}>
+                        {isScanning ? (
                             <>
                                 <Loader2 className="h-4 w-4 animate-spin" />
                                 Scanning...
                             </>
                         ) : (
-                            paperOnly ? 'Create Routing Slip' : 'Generate & Submit'
+                            'Review Details'
+                        )}
+                    </button>
+                </>
+            ) : step === 'review' ? (
+                <>
+                    <button
+                        type="button"
+                        onClick={() => setStep('form')}
+                        disabled={processing}
+                        className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-[var(--tng-slate-600)] transition-colors hover:bg-[var(--tng-slate-200)] disabled:opacity-50"
+                    >
+                        <ArrowLeft className="h-4 w-4" />
+                        Back to Edit
+                    </button>
+                    <button type="submit" disabled={processing} className={submitButtonClass}>
+                        {processing ? (
+                            <>
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                Submitting...
+                            </>
+                        ) : (
+                            paperOnly ? 'Confirm & Create Routing Slip' : 'Confirm & Submit'
                         )}
                     </button>
                 </>
             ) : undefined}
         >
-            {step === 'form' ? (
-                <div className="flex flex-col h-full flex-1 overflow-y-auto">
+            {step !== 'success' ? (
+                <div ref={bodyRef} className="flex flex-col h-full flex-1 overflow-y-auto">
                     <div className="p-4 sm:p-6 space-y-8">
                         {submitError && (
                             <div ref={errorBannerRef} role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
@@ -980,7 +1106,11 @@ export default function CreateDocumentModal({
                                 <span>{submitError}</span>
                             </div>
                         )}
-                        {isReceivingClerk ? clerkForm : staffForm}
+                        {/* Kept mounted while reviewing, so going back finds the form exactly as it was */}
+                        <div className={step === 'review' ? 'hidden' : 'space-y-8'}>
+                            {isReceivingClerk ? clerkForm : staffForm}
+                        </div>
+                        {step === 'review' && review}
                     </div>
                 </div>
             ) : (
