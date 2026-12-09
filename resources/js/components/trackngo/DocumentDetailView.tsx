@@ -25,6 +25,7 @@ import { StepProgress } from '@/components/trackngo/StepProgress';
 import { getArtaDueDate } from '@/lib/arta';
 import { describeHolder, isCurrentHolder } from '@/lib/document-holder';
 import { qrDataUrl, useTrackingLink } from '@/lib/qr';
+import { isRush } from '@/lib/rush';
 import { attachmentsNeedingSignedCopy, signatureBlocks, stampableKind } from '@/lib/signature-layout';
 import { getStandardizedStatus } from '@/lib/status-helper';
 import { documentFileUrl } from '@/lib/document-files';
@@ -134,7 +135,7 @@ export function DocumentDetailView({
     const status = getStandardizedStatus(doc.status);
     const isReturned = status === 'Returned';
     const classification = String(doc.classification || 'normal');
-    const isUrgent = Boolean(doc.urgency_justification) || classification.toLowerCase() === 'urgent';
+    const isUrgent = isRush(doc);
     const slip = doc.routing_slips?.[0] || null;
     const trackingNo = doc.tracking_number || null;
     const filedAt = doc.date_filed || doc.created_at;
@@ -485,7 +486,7 @@ export function DocumentDetailView({
                                     </span>
                                 )}
                                 {isUrgent && (
-                                    <span className="rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[12px] font-medium text-red-700">Urgent</span>
+                                    <span className="rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[12px] font-medium text-red-700">Rush</span>
                                 )}
                                 {/* Flagged by the overdue monitor: the person holding it was sent an overdue notice */}
                                 {Boolean(doc.is_escalated) && !recordOnly && (
@@ -603,13 +604,13 @@ export function DocumentDetailView({
                                 <InfoItem label="Date Filed" value={formatDate(filedAt, true)} />
                                 <InfoItem label={client ? 'Received By' : 'Filed By'} value={submitterName} />
                                 {!recordOnly && <InfoItem label="Due Date" value={formatDate(dueDate) || 'Normal Processing'} />}
-                                <InfoItem label="Classification" value={isUrgent ? `${classification.toUpperCase()} · URGENT` : classification.toUpperCase()} />
+                                <InfoItem label="Classification" value={isUrgent ? `${classification.toUpperCase()} · RUSH` : classification.toUpperCase()} />
                                 <InfoItem
                                     label="Linked Document / Version"
                                     value={`${linked ? (linked.tracking_number || linked.reference_number) : 'None'} / ${doc.version || 'v1.0'}`}
                                 />
                                 <InfoItem label="Current Holder" value={describeHolder(doc, users)} wide />
-                                <InfoItem label="Urgency Justification" value={doc.urgency_justification} wide />
+                                <InfoItem label="Rush Justification" value={doc.urgency_justification} wide />
                             </dl>
                         </div>
                     </div>

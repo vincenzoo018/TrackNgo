@@ -82,11 +82,15 @@ export function ReturnMarker({ doc }: { doc: any }) {
     return null;
 }
 
-export function UrgentBadge() {
+/** A document marked "Urgent / Rush" at filing, still being handled (lists put these first) */
+export function RushBadge({ className }: { className?: string }) {
     return (
-        <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[12px] font-semibold text-red-700 shadow-2xs">
-            <AlertCircle className="h-3 w-3 text-red-600" />
-            URGENT
+        <span
+            className={cn('flex w-fit items-center gap-1 whitespace-nowrap rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-white', className)}
+            title="Marked Urgent / Rush: handle it first"
+        >
+            <AlertCircle className="h-3 w-3" />
+            RUSH
         </span>
     );
 }

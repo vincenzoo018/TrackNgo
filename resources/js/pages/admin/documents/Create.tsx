@@ -123,7 +123,7 @@ export default function CreateDocument() {
                                                 Mark as Urgent / Rush
                                             </span>
                                             <span className="block text-sm text-amber-700/80 mt-1">
-                                                Halves the ARTA SLA threshold for this document type. Requires justification.
+                                                Listed first and marked RUSH for everyone handling it. Requires justification.
                                             </span>
                                         </div>
                                     </label>

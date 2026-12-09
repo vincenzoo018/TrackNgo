@@ -4,12 +4,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArtaBadge } from '@/components/trackngo/ArtaBadge';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
-import { ReturnMarker, SeverityPill } from '@/components/trackngo/SeverityPill';
+import { ReturnMarker, RushBadge, SeverityPill } from '@/components/trackngo/SeverityPill';
 import { StepDots } from '@/components/trackngo/StepProgress';
 import TablePagination from '@/components/trackngo/TablePagination';
 import { getArtaDaysLeft } from '@/lib/arta';
 import { isCurrentHolder } from '@/lib/document-holder';
 import { qrDataUrl, useTrackingLink } from '@/lib/qr';
+import { isOpenRush } from '@/lib/rush';
 import type { StandardizedStatus } from '@/lib/status-helper';
 import { getStandardizedStatus } from '@/lib/status-helper';
 import { cn } from '@/lib/utils';
@@ -156,6 +157,8 @@ export function DocumentListView({
 
     const allTabs: DocumentListTab[] = useMemo(() => [
         { id: 'needs_action', label: needsActionLabel, match: needsAction },
+        // Every role: open documents marked Urgent / Rush at filing (external and internal)
+        { id: 'rush', label: 'Rush', match: isOpenRush },
         { id: 'all', label: allLabel, match: allFilter },
         returnedTab,
         ...tabs,
@@ -202,6 +205,13 @@ export function DocumentListView({
                 if (b.document_id === highlightId) {
                     return 1;
                 }
+            }
+
+            // Open rush documents come first in every tab, whatever the chosen order
+            const rush = Number(isOpenRush(b)) - Number(isOpenRush(a));
+
+            if (rush !== 0) {
+                return rush;
             }
 
             const diff = sortKey === 'date'
@@ -340,9 +350,11 @@ export function DocumentListView({
                                 'rounded-full px-2 py-0.5 text-[11px] font-semibold',
                                 tab.id === 'needs_action' && (tabCounts[tab.id] ?? 0) > 0
                                     ? 'bg-[#0066cc] text-white'
-                                    : tab.id === 'overdue'
-                                        ? 'bg-red-50 text-red-700'
-                                        : 'bg-slate-100 text-slate-600'
+                                    : tab.id === 'rush' && (tabCounts[tab.id] ?? 0) > 0
+                                        ? 'bg-red-600 text-white'
+                                        : tab.id === 'overdue'
+                                            ? 'bg-red-50 text-red-700'
+                                            : 'bg-slate-100 text-slate-600'
                             )}>
                                 {tabCounts[tab.id] ?? 0}
                             </span>
@@ -501,6 +513,7 @@ export function DocumentListView({
                                             </td>
                                             <td className="px-4 py-3">
                                                 <SeverityPill status={doc.status} />
+                                                {isOpenRush(doc) && <RushBadge className="mt-1" />}
                                                 <ReturnMarker doc={doc} />
                                                 {mine &&<span className="mt-1 block whitespace-nowrap text-[11px] font-medium text-[#0066cc]">Needs your action</span>}
                                                 {rowNote?.(doc)}
