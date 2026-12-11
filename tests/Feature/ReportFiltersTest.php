@@ -150,11 +150,12 @@ class ReportFiltersTest extends TestCase
         $this->assertSame(['in_progress', 'returned', 'overdue', 'completed', 'vetoed'], array_column($all['statusOptions'], 'id'));
         $this->assertSame(['Memo', 'Permit'], array_column($all['documentTypes'], 'name'));
         // A vetoed document is neither completed nor in progress
-        $this->assertSame([4, 1, 1, 1], [$all['metrics']['totalProcessed'], $all['metrics']['completedCount'], $all['metrics']['activeCount'], $all['metrics']['returnedCount']]);
+        $totals = $all['figures']['totals'];
+        $this->assertSame([4, 1, 1, 1, 1], [$totals['documents'], $totals['completed'], $totals['in_progress'], $totals['returned'], $totals['vetoed']]);
 
         $type = $this->props($this->admin, "/admin/reports?type={$this->permit->type_id}");
         $this->assertSame($this->ids($this->reviewed, $this->otherOffice, $this->vetoed), $this->rows($type));
-        $this->assertSame(3, $type['metrics']['totalProcessed']);
+        $this->assertSame(3, $type['figures']['totals']['documents']);
 
         // Filed from – to (whole days)
         $this->assertSame($this->ids($this->signed, $this->otherOffice), $this->rows($this->props($this->admin, '/admin/reports?from=2026-12-01')));
@@ -203,19 +204,24 @@ class ReportFiltersTest extends TestCase
         $this->assertArrayNotHasKey('ocr_text', $row);
     }
 
-    public function test_the_dashboard_uses_the_same_filters_and_links_to_the_matching_report_rows(): void
+    public function test_the_dashboard_uses_the_same_filters_and_lists_the_documents_it_counts(): void
     {
         $props = $this->props($this->head, '/department-head?status=in_progress');
         $this->assertSame(1, $props['kpiMetrics']['totalDocuments']);
-        $this->assertSame(['all' => 1, 'routed' => 0, 'signed' => 0, 'reviewed' => 1, 'ongoing' => 1], $props['activity']);
-        $this->assertSame('/department-head/reports?status=in_progress#documents', $props['kpiLinks']['total']);
-        $this->assertSame('/department-head/reports?status=completed#documents', $props['kpiLinks']['completed']);
+        $this->assertSame($this->ids($this->reviewed), $this->rows($props));
+        $this->assertSame($this->ids($this->reviewed), $this->rows($props, fn ($r) => $r['reviewed_at']));
+        // The cards narrow the Dashboard itself to their status and go to its document table
+        $this->assertSame('/department-head?status=in_progress#documents', $props['kpiLinks']['total']);
+        $this->assertSame('/department-head?status=completed#documents', $props['kpiLinks']['completed']);
 
         $props = $this->props($this->admin, "/admin?from=2026-12-01&type={$this->memo->type_id}");
         $this->assertSame(1, $props['kpiMetrics']['totalDocuments']);
-        $this->assertSame("/admin/reports?from=2026-12-01&type={$this->memo->type_id}&status=returned#documents", $props['kpiLinks']['returned']);
-        $this->assertSame(['all' => 1, 'routed' => 1, 'signed' => 1, 'reviewed' => 0, 'ongoing' => 0], $props['activity']);
+        $this->assertSame("/admin?from=2026-12-01&status=returned&type={$this->memo->type_id}#documents", $props['kpiLinks']['returned']);
+        $this->assertSame($this->ids($this->signed), $this->rows($props));
+        $this->assertSame($this->ids($this->signed), $this->rows($props, fn ($r) => $r['routed_at'] && $r['signed_at']));
+        $this->assertSame($props['figures']['totals'], $this->props($this->admin, "/admin/reports?from=2026-12-01&type={$this->memo->type_id}")['figures']['totals']);
     }
+
     public function test_cart_reports_list_everyones_routed_signed_reviewed_and_ongoing_documents(): void
     {
         $cart = $this->makeUser('Maria', 'CART', $this->budget);

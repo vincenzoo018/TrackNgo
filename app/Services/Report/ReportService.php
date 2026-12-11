@@ -6,209 +6,34 @@ use App\Contracts\ReportServiceInterface;
 use App\Models\Department;
 use App\Models\User;
 use App\Services\Document\DocumentMetrics;
-use Carbon\Carbon;
 
 class ReportService implements ReportServiceInterface
 {
     public function __construct(
         protected DocumentMetrics $metrics,
-        protected ReportDocumentList $documentList
+        protected ReportDocumentList $documentList,
+        protected ReportFigures $figures
     ) {}
 
     /**
-     * Build the comprehensive Reports & Analytics dashboard payload.
-     * Enforces role-based visibility:
-     * - Admin & Cart: View system-wide data across all users and departments.
-     * - Other roles: Filtered to their own documents, actions, and departmental data.
+     * The Reports page: the figures, charts and plain-language findings of the filtered documents (ReportFigures),
+     * and the documents themselves with the viewer's part in each.
+     * Admin & CART see every document; everyone else the documents involving them.
      */
     public function getReportsPayload(User $user, array $filters = []): array
     {
-        $isFullAccess = $user->hasFullAccess();
-
-        // Filter parameters: filed from – to, document type, status group, department (Admin & CART)
+        // Filed from – to, document type, status group, department (Admin & CART)
         $filters = $this->metrics->filters($filters);
 
-        // ── 1. Scoped Document Query ─────────────────────────────────────────
-        $documents = $this->metrics
-            ->scopedQuery($user, ['department', 'type', 'submitter', 'currentHolder', 'currentHolderDepartment'], $filters)
-            ->get();
-        $totalDocs = $documents->count();
-
-        // ── 2. Total Documents Processed & Status Breakdown ───────────────────
-        $statusTotals = $this->metrics->statusCounts($documents);
-        $completedCount = $statusTotals['completed'];
-        $returnedCount = $statusTotals['returned'];
-        $activeCount = $statusTotals['active'];
-
-        // Status counts for distribution chart
-        $statusCounts = [];
-        foreach ($documents as $doc) {
-            $st = ucfirst(str_replace('_', ' ', $doc->status ?? 'Draft'));
-            $statusCounts[$st] = ($statusCounts[$st] ?? 0) + 1;
-        }
-        $statusDistribution = [];
-        $palette = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b', '#ef4444'];
-        $colorIdx = 0;
-        foreach ($statusCounts as $label => $val) {
-            $statusDistribution[] = [
-                'label' => $label,
-                'value' => $val,
-                'color' => $palette[$colorIdx % count($palette)],
-            ];
-            $colorIdx++;
-        }
-
-        // ── 3. SLA Compliance and Violations ─────────────────────────────────
-        $now = Carbon::now();
-        $sla = $this->metrics->slaCompliance($documents, $now);
-        $violationsCount = $sla['violations'];
-        $compliantCount = $sla['compliant'];
-
-        $complianceRate = $this->metrics->complianceRate($compliantCount, $totalDocs);
-        // Overall turnaround counts finished documents only (filing to completion)
-        $avgTurnaround = $this->metrics->averageTurnaroundDays($documents->filter(fn ($doc) => $doc->completed_at), $now, 2.8);
-
-        // ── 4. Department Bottlenecks and Delays ──────────────────────────────
-        $allDepartments = Department::where('is_active', true)->orderBy('department_name')->get();
-        $deptStats = [];
-
-        foreach ($allDepartments as $dept) {
-            $deptDocs = $this->metrics->forDepartment($documents, $dept);
-
-            // If not full access and no docs in this department, skip
-            if ($deptDocs->isEmpty() && !$isFullAccess && $user->department_id != $dept->department_id) {
-                continue;
-            }
-
-            $deptTotal = $deptDocs->count();
-            $deptPending = $deptDocs->filter(function ($doc) {
-                $s = strtolower($doc->status ?? '');
-                return !in_array($s, ['completed', 'approved', 'archived']);
-            })->count();
-
-            $deptDelayed = $deptDocs->filter(function ($doc) use ($now) {
-                $s = strtolower($doc->status ?? '');
-                if (in_array($s, ['completed', 'approved', 'archived'])) return false;
-                return $doc->arta_due_date && Carbon::parse($doc->arta_due_date)->lt($now);
-            })->count();
-
-            $deptAvgDays = $this->metrics->averageTurnaroundDays($deptDocs, $now, 2.5);
-
-            // Statutory SLA benchmark for department
-            $deptSla = $this->metrics->departmentSla($dept->department_name);
-
-            $diff = $deptAvgDays - $deptSla;
-            $status = 'Normal';
-            if ($deptDelayed > 0 || $diff > 2) {
-                $status = 'Bottleneck';
-            } elseif ($diff > 0 || $deptPending > 5) {
-                $status = 'Warning';
-            }
-
-            if ($deptTotal > 0 || $dept->department_id == $user->department_id) {
-                $deptStats[] = [
-                    'id'            => $dept->department_id,
-                    'name'          => $dept->department_name,
-                    'code'          => $dept->code ?? substr($dept->department_name, 0, 4),
-                    'totalDocs'     => $deptTotal,
-                    'pendingDocs'   => $deptPending,
-                    'delayedDocs'   => $deptDelayed,
-                    'avgDays'       => $deptAvgDays,
-                    'sla'           => $deptSla,
-                    'diff'          => round($diff, 1),
-                    'status'        => $status,
-                ];
-            }
-        }
-
-        // Sort departments by delayed docs DESC, then by avgDays DESC
-        usort($deptStats, function ($a, $b) {
-            if ($a['delayedDocs'] !== $b['delayedDocs']) {
-                return $b['delayedDocs'] <=> $a['delayedDocs'];
-            }
-            return $b['avgDays'] <=> $a['avgDays'];
-        });
-
-        // Top 6 bottlenecks for Recharts BarChart
-        $bottleneckChartData = array_slice(array_map(function ($item) {
-            return [
-                'name'    => strlen($item['name']) > 22 ? ($item['code'] ?: substr($item['name'], 0, 18) . '...') : $item['name'],
-                'avgDays' => $item['avgDays'],
-                'sla'     => $item['sla'],
-            ];
-        }, $deptStats), 0, 6);
-
-        // ── 5. Weekly/Monthly Document Volume Trends ─────────────────────────
-        $weeklyVolumeData = $this->metrics->weeklyVolume($documents);
-
-        // Monthly trends
-        $monthGroups = [];
-        foreach ($documents as $doc) {
-            $d = $this->metrics->filedAt($doc);
-            if ($d) {
-                $m = Carbon::parse($d)->format('M Y');
-                $monthGroups[$m] = ($monthGroups[$m] ?? 0) + 1;
-            }
-        }
-        $monthlyTrendData = [];
-        foreach ($monthGroups as $period => $vol) {
-            $monthlyTrendData[] = ['period' => $period, 'volume' => $vol];
-        }
-
-        // ── 6. (The activity log was removed from Reports in Dec 2026: the Audit Trail page shows the same entries) ──
-
-        // ── 7. Data Analytics Dynamic Insights ───────────────────────────────
-        $insights = [];
-
-        // Turnaround & Compliance insight
-        if ($totalDocs > 0) {
-            $insights[] = "Overall system SLA compliance is currently at {$complianceRate}% across {$totalDocs} tracked documents, with an average processing turnaround of {$avgTurnaround} days.";
-        }
-
-        // Department delay insight
-        $worstDept = !empty($deptStats) ? $deptStats[0] : null;
-        if ($worstDept && $worstDept['delayedDocs'] > 0) {
-            $insights[] = "{$worstDept['name']} exhibits the highest delay with {$worstDept['delayedDocs']} overdue document(s), averaging {$worstDept['avgDays']} days per document against its {$worstDept['sla']}-day SLA benchmark.";
-        } elseif ($worstDept) {
-            $insights[] = "Departments are performing within prescribed timelines. {$worstDept['name']} has handled the largest volume ({$worstDept['totalDocs']} documents).";
-        }
-
-        // Peak filing day insight
-        $sortedDays = $weeklyVolumeData;
-        usort($sortedDays, fn($a, $b) => $b['volume'] <=> $a['volume']);
-        $peakDay = $sortedDays[0] ?? null;
-        if ($peakDay && $peakDay['volume'] > 0) {
-            $insights[] = "Peak document filing activity occurs on {$peakDay['day']}s with {$peakDay['volume']} submissions recorded.";
-        }
-
-        // SLA breach trends
-        if ($violationsCount > 0) {
-            $insights[] = "{$violationsCount} document(s) are past their ARTA deadlines; the people holding them get overdue notices until they act.";
-        } else {
-            $insights[] = "All tracked documents are currently compliant with statutory Republic Act 11032 (ARTA) timelines.";
-        }
+        $documents = $this->metrics->scopedQuery($user, ['type'], $filters)->get();
+        $departments = Department::where('is_active', true)->orderBy('department_name')->get();
+        $figures = $this->figures->build($documents, $filters, $departments, $user->hasFullAccess() ? null : $user->department_id);
 
         return [
-            'metrics' => [
-                'totalProcessed'      => $totalDocs,
-                'completedCount'      => $completedCount,
-                'activeCount'         => $activeCount,
-                'returnedCount'       => $returnedCount,
-                'slaComplianceRate'   => $complianceRate,
-                'slaViolations'       => $violationsCount,
-                'slaCompliant'        => $compliantCount,
-                'nearDeadline'        => $sla['nearDeadline'],
-                'avgTurnaroundDays'   => $avgTurnaround,
-            ],
-            'bottlenecks'         => $deptStats,
-            'bottleneckChartData' => $bottleneckChartData,
-            'weeklyVolume'        => $weeklyVolumeData,
-            'monthlyTrend'        => $monthlyTrendData,
-            'statusDistribution'  => $statusDistribution,
-            'insights'            => $insights,
+            'figures'      => $figures,
             // The documents behind these figures, with the viewer's part (routed / signed / reviewed) and ongoing
-            'documentList'        => $this->documentList->build($user, $filters),
-            ...$this->metrics->viewerContext($user, $filters, $allDepartments),
+            'documentList' => $this->documentList->build($user, $filters),
+            ...$this->metrics->viewerContext($user, $filters, $departments),
         ];
     }
 }

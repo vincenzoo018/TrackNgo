@@ -1,57 +1,26 @@
-import { useState, useMemo } from 'react';
-import { Head, Link, router } from '@inertiajs/react';
-import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
-import { StatCard } from '@/components/trackngo/StatCard';
+import { Head, router } from '@inertiajs/react';
+import { AlertTriangle, CheckCircle2, Clock, FileText, RotateCcw } from 'lucide-react';
+import { useState } from 'react';
 import { PendingOrdinancesPanel } from '@/components/trackngo/CompliancePanels';
 import type { PendingOrdinance } from '@/components/trackngo/CompliancePanels';
-import {
-    FileText,
-    CheckCircle2,
-    Clock,
-    RotateCcw,
-    AlertTriangle,
-} from 'lucide-react';
-import {
-    Chart as ChartJS,
-    CategoryScale,
-    LinearScale,
-    BarElement,
-    PointElement,
-    LineElement,
-    ArcElement,
-    Title,
-    Tooltip as ChartTooltip,
-    Legend as ChartLegend,
-    Filler,
-} from 'chart.js';
-import { Bar, Doughnut, Line } from 'react-chartjs-2';
-import { ReportFilters, filterQuery } from '@/components/trackngo/ReportFilters';
+import { ReportCharts } from '@/components/trackngo/ReportCharts';
+import { ReportDocumentsTable, REPORT_LIST_TABS } from '@/components/trackngo/ReportDocumentsTable';
+import type { ReportDocumentList, ReportListTab } from '@/components/trackngo/ReportDocumentsTable';
+import { ReportDownload } from '@/components/trackngo/ReportDownload';
+import { ReportFilters, filterParts, filterSummary } from '@/components/trackngo/ReportFilters';
 import type { FilterOption, ReportFilterValues } from '@/components/trackngo/ReportFilters';
-
-// Register required Chart.js modules
-ChartJS.register(
-    CategoryScale,
-    LinearScale,
-    BarElement,
-    PointElement,
-    LineElement,
-    ArcElement,
-    Title,
-    ChartTooltip,
-    ChartLegend,
-    Filler
-);
+import { StatCard } from '@/components/trackngo/StatCard';
+import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
+import { EMPTY_FIGURES } from '@/lib/report-figures';
+import type { ReportFigures } from '@/lib/report-figures';
 
 export interface KpiMetrics {
     totalDocuments: number;
     completedDocuments: number;
     inProgressDocuments: number;
     returnedDocuments: number;
-    slaViolations: number;
     /** Still open past the ARTA deadline right now (the list's Overdue tab) */
     overdueDocuments: number;
-    nearDeadline: number;
-    slaComplianceRate: number;
 }
 
 export interface KpiLinks {
@@ -59,79 +28,34 @@ export interface KpiLinks {
     completed: string;
     inProgress: string;
     returned: string;
-    slaViolations: string;
     overdue: string;
-}
-
-export interface BottleneckItem {
-    stage: string;
-    count: number;
-    avgDays: number;
-    sla: number;
-}
-
-export interface StatusDistributionItem {
-    label: string;
-    value: number;
-    count: number;
-    color: string;
-}
-
-export interface VolumeTrendItem {
-    day: string;
-    volume: number;
-}
-
-export interface DepartmentOption {
-    id: number;
-    name: string;
-    code: string;
 }
 
 export interface DashboardProps {
     kpiMetrics?: KpiMetrics;
     kpiLinks?: KpiLinks;
-    bottlenecks?: BottleneckItem[];
-    statusDistribution?: StatusDistributionItem[];
-    volumeTrends?: VolumeTrendItem[];
-    liveTransactions?: any[];
+    /** The same exact figures as Reports (App\Services\Report\ReportFigures) */
+    figures?: ReportFigures;
+    /** The documents behind the figures, in the Reports table's tabs */
+    documentList?: ReportDocumentList;
     isFullAccess?: boolean;
     currentRole?: string;
     userRoleName?: string;
     userName?: string;
     userDepartment?: string;
     filters?: ReportFilterValues;
-    departments?: DepartmentOption[];
+    departments?: FilterOption[];
     documentTypes?: FilterOption[];
     statusOptions?: FilterOption[];
-    /** Routed / signed / reviewed by the viewer (anyone's for the Admin) and ongoing: tabs of the Reports table */
-    activity?: { all: number; routed: number; signed: number; reviewed: number; ongoing: number };
     /** Mayor / Acting Mayor: ordinances and resolutions to sign or veto (LGC Sec. 54) */
     pendingOrdinances?: PendingOrdinance[];
 }
 
 export default function UnifiedDashboard({
-    kpiMetrics = {
-        totalDocuments: 0,
-        completedDocuments: 0,
-        inProgressDocuments: 0,
-        returnedDocuments: 0,
-        slaViolations: 0,
-        overdueDocuments: 0,
-        nearDeadline: 0,
-        slaComplianceRate: 100,
-    },
-    kpiLinks = {
-        total: '/admin/documents',
-        completed: '/admin/archived',
-        inProgress: '/admin/documents',
-        returned: '/admin/documents',
-        slaViolations: '/admin/audit-trail',
-        overdue: '/admin/documents?tab=overdue',
-    },
-    bottlenecks = [],
-    statusDistribution = [],
-    volumeTrends = [],
+    kpiMetrics = { totalDocuments: 0, completedDocuments: 0, inProgressDocuments: 0, returnedDocuments: 0, overdueDocuments: 0 },
+    kpiLinks = { total: '#documents', completed: '#documents', inProgress: '#documents', returned: '#documents', overdue: '/admin/documents?tab=overdue' },
+    figures = EMPTY_FIGURES,
+    documentList = { rows: [], total: 0, truncated: false, everyone: false },
     isFullAccess = false,
     currentRole = 'admin',
     userRoleName = 'User',
@@ -141,333 +65,42 @@ export default function UnifiedDashboard({
     departments = [],
     documentTypes = [],
     statusOptions = [],
-    activity = { all: 0, routed: 0, signed: 0, reviewed: 0, ongoing: 0 },
     pendingOrdinances,
 }: DashboardProps) {
+    const [listTab, setListTab] = useState<ReportListTab>(() => {
+        const requested = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('list') : null;
+
+        return REPORT_LIST_TABS.includes(requested as ReportListTab) ? (requested as ReportListTab) : 'all';
+    });
+    const department = departments.find((d) => String(d.id) === String(filters.department));
+
     const applyFilters = (query: Record<string, string>) => {
         router.get(window.location.pathname, query, { preserveState: true, preserveScroll: true, replace: true });
     };
 
-    // Each opens that tab of the Reports table with the same filters
-    const activityLinks = (['routed', 'signed', 'reviewed', 'ongoing'] as const).map((tab) => ({
-        tab,
-        label: { routed: 'Routed', signed: 'Signed', reviewed: 'Reviewed', ongoing: 'Ongoing' }[tab],
-        count: activity[tab],
-        href: `/${currentRole}/reports?${new URLSearchParams({ ...filterQuery(filters), list: tab }).toString()}#documents`,
-    }));
-
-    // Calculate total weekly volume & peak day
-    const { totalWeeklyVolume, peakDay } = useMemo(() => {
-        const total = volumeTrends.reduce((sum, item) => sum + item.volume, 0);
-        let peak = { day: 'N/A', volume: 0 };
-        volumeTrends.forEach((item) => {
-            if (item.volume > peak.volume) {
-                peak = item;
-            }
-        });
-        return { totalWeeklyVolume: total, peakDay: peak };
-    }, [volumeTrends]);
-
-    // ── 1. Department Bottlenecks (Chart.js Bar Graph) ──────────────────────
-    const safeBottlenecks = useMemo(() => {
-        if (bottlenecks && bottlenecks.length > 0) {
-            return bottlenecks;
-        }
-        return [
-            { stage: 'OCM', avgDays: 2.1, sla: 3.0, count: 0 },
-            { stage: 'OCA', avgDays: 2.8, sla: 3.0, count: 0 },
-            { stage: 'CEO', avgDays: 4.5, sla: 5.0, count: 0 },
-            { stage: 'CBO', avgDays: 3.2, sla: 4.0, count: 0 },
-            { stage: 'CHRMO', avgDays: 1.9, sla: 3.0, count: 0 },
-        ];
-    }, [bottlenecks]);
-
-    const barChartData = useMemo(() => {
-        return {
-            labels: safeBottlenecks.map((b) => b.stage),
-            datasets: [
-                {
-                    label: 'Avg Turnaround (Days)',
-                    data: safeBottlenecks.map((b) => b.avgDays),
-                    backgroundColor: '#3b82f6',
-                    hoverBackgroundColor: '#2563eb',
-                    borderRadius: 4,
-                    barPercentage: 0.65,
-                    categoryPercentage: 0.75,
-                },
-                {
-                    label: 'SLA Threshold (Days)',
-                    data: safeBottlenecks.map((b) => b.sla),
-                    backgroundColor: '#cbd5e1',
-                    hoverBackgroundColor: '#94a3b8',
-                    borderRadius: 4,
-                    barPercentage: 0.65,
-                    categoryPercentage: 0.75,
-                },
-            ],
-        };
-    }, [safeBottlenecks]);
-
-    const barChartOptions = useMemo<any>(() => {
-        return {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: {
-                    position: 'top',
-                    align: 'end',
-                    labels: {
-                        boxWidth: 12,
-                        boxHeight: 12,
-                        useBorderRadius: true,
-                        borderRadius: 3,
-                        font: { size: 11, family: 'Inter, system-ui, sans-serif' },
-                        color: '#64748b',
-                        padding: 12,
-                    },
-                },
-                tooltip: {
-                    backgroundColor: '#0f172a',
-                    titleFont: { size: 12, weight: 'bold' },
-                    bodyFont: { size: 11 },
-                    padding: 10,
-                    cornerRadius: 8,
-                    callbacks: {
-                        label: function (context: any) {
-                            return ` ${context.dataset.label}: ${context.parsed.y} days`;
-                        },
-                        afterBody: function (contexts: any[]) {
-                            if (contexts.length > 0) {
-                                const idx = contexts[0].dataIndex;
-                                const item = safeBottlenecks[idx];
-                                if (item) {
-                                    const diff = (item.avgDays - item.sla).toFixed(1);
-                                    return Number(diff) > 0
-                                        ? `⚠️ SLA Breach: +${diff}d over target`
-                                        : `✅ SLA Compliant: ${Math.abs(Number(diff))}d ahead of target`;
-                                }
-                            }
-                            return '';
-                        },
-                    },
-                },
-            },
-            scales: {
-                x: {
-                    grid: { display: false },
-                    ticks: {
-                        font: { size: 11, family: 'Inter, system-ui, sans-serif' },
-                        color: '#475569',
-                        maxRotation: 0,
-                        autoSkip: false,
-                    },
-                },
-                y: {
-                    beginAtZero: true,
-                    grid: { color: '#f1f5f9' },
-                    ticks: {
-                        font: { size: 11 },
-                        color: '#64748b',
-                        callback: function (val: any) {
-                            return val + 'd';
-                        },
-                    },
-                    title: {
-                        display: true,
-                        text: 'Turnaround Days',
-                        color: '#94a3b8',
-                        font: { size: 10, weight: '600' },
-                    },
-                },
-            },
-        };
-    }, [safeBottlenecks]);
-
-    // ── 2. Workflow Status Distribution (Chart.js Donut Chart) ───────────────
-    const safeStatusDistribution = useMemo(() => {
-        return Array.isArray(statusDistribution) ? statusDistribution : [];
-    }, [statusDistribution]);
-
-    const hasStatusData = useMemo(() => {
-        return safeStatusDistribution.some((s) => s.count > 0);
-    }, [safeStatusDistribution]);
-
-    const donutChartData = useMemo(() => {
-        if (!hasStatusData) {
-            return {
-                labels: ['In Progress', 'Completed', 'Returned', 'SLA Violations'],
-                datasets: [
-                    {
-                        data: [1, 1, 1, 1],
-                        backgroundColor: ['#93c5fd', '#a7f3d0', '#fde68a', '#fca5a5'],
-                        borderColor: '#ffffff',
-                        borderWidth: 2,
-                        hoverOffset: 4,
-                    },
-                ],
-            };
-        }
-        return {
-            labels: safeStatusDistribution.map((s) => s.label),
-            datasets: [
-                {
-                    data: safeStatusDistribution.map((s) => s.count),
-                    backgroundColor: safeStatusDistribution.map((s) => s.color || '#3b82f6'),
-                    borderColor: '#ffffff',
-                    borderWidth: 2,
-                    hoverOffset: 6,
-                },
-            ],
-        };
-    }, [safeStatusDistribution, hasStatusData]);
-
-    const donutChartOptions = useMemo<any>(() => {
-        return {
-            responsive: true,
-            maintainAspectRatio: false,
-            cutout: '72%',
-            plugins: {
-                legend: {
-                    position: 'bottom',
-                    labels: {
-                        boxWidth: 10,
-                        boxHeight: 10,
-                        useBorderRadius: true,
-                        borderRadius: 5,
-                        font: { size: 11, family: 'Inter, system-ui, sans-serif' },
-                        color: '#475569',
-                        padding: 12,
-                    },
-                },
-                tooltip: {
-                    backgroundColor: '#0f172a',
-                    titleFont: { size: 12, weight: 'bold' },
-                    bodyFont: { size: 11 },
-                    padding: 10,
-                    cornerRadius: 8,
-                    callbacks: {
-                        label: function (context: any) {
-                            const label = context.label || '';
-                            const val = hasStatusData ? context.parsed : 0;
-                            const total = kpiMetrics.totalDocuments || 1;
-                            const pct = hasStatusData ? Math.round((val / total) * 100) : 0;
-                            return ` ${label}: ${val} documents (${pct}%)`;
-                        },
-                    },
-                },
-            },
-        };
-    }, [hasStatusData, kpiMetrics.totalDocuments]);
-
-    // ── 3. Weekly Volume Trends (Chart.js Line Chart) ────────────────────────
-    const safeVolumeTrends = useMemo(() => {
-        if (volumeTrends && volumeTrends.length > 0) {
-            return volumeTrends;
-        }
-        return [
-            { day: 'Mon', volume: 0 },
-            { day: 'Tue', volume: 0 },
-            { day: 'Wed', volume: 0 },
-            { day: 'Thu', volume: 0 },
-            { day: 'Fri', volume: 0 },
-            { day: 'Sat', volume: 0 },
-            { day: 'Sun', volume: 0 },
-        ];
-    }, [volumeTrends]);
-
-    const lineChartData = useMemo(() => {
-        return {
-            labels: safeVolumeTrends.map((v) => v.day),
-            datasets: [
-                {
-                    label: 'Document Submissions',
-                    data: safeVolumeTrends.map((v) => v.volume),
-                    borderColor: '#8b5cf6',
-                    backgroundColor: 'rgba(139, 92, 246, 0.12)',
-                    fill: true,
-                    tension: 0.35,
-                    borderWidth: 2.5,
-                    pointBackgroundColor: '#8b5cf6',
-                    pointBorderColor: '#ffffff',
-                    pointBorderWidth: 2,
-                    pointRadius: 4,
-                    pointHoverRadius: 6,
-                    pointHoverBackgroundColor: '#7c3aed',
-                },
-            ],
-        };
-    }, [safeVolumeTrends]);
-
-    const lineChartOptions = useMemo<any>(() => {
-        return {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: {
-                    position: 'top',
-                    align: 'end',
-                    labels: {
-                        boxWidth: 12,
-                        boxHeight: 12,
-                        useBorderRadius: true,
-                        borderRadius: 3,
-                        font: { size: 11, family: 'Inter, system-ui, sans-serif' },
-                        color: '#64748b',
-                        padding: 10,
-                    },
-                },
-                tooltip: {
-                    backgroundColor: '#0f172a',
-                    titleFont: { size: 12, weight: 'bold' },
-                    bodyFont: { size: 11 },
-                    padding: 10,
-                    cornerRadius: 8,
-                    callbacks: {
-                        label: function (context: any) {
-                            return ` Document Submissions: ${context.parsed.y}`;
-                        },
-                    },
-                },
-            },
-            scales: {
-                x: {
-                    grid: { display: false },
-                    ticks: {
-                        font: { size: 11, family: 'Inter, system-ui, sans-serif' },
-                        color: '#475569',
-                    },
-                },
-                y: {
-                    beginAtZero: true,
-                    ticks: {
-                        stepSize: 1,
-                        font: { size: 11 },
-                        color: '#64748b',
-                        precision: 0,
-                    },
-                    grid: { color: '#f1f5f9' },
-                    title: {
-                        display: true,
-                        text: 'Daily Submissions',
-                        color: '#94a3b8',
-                        font: { size: 10, weight: '600' },
-                    },
-                },
-            },
-        };
-    }, []);
-
     return (
         <TrackngoLayout>
-            <Head title="Live System Dashboard — TrackNGo Mati" />
+            <Head title="Dashboard — TrackNGo Mati" />
 
             <div className="space-y-5 pb-12">
-                {/* ── HEADER BANNER ─────────────────────────────────────────── */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between shrink-0 gap-4">
+                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                     <div>
                         <h1 className="text-[20px] font-bold text-[var(--tng-slate-900)]">Dashboard</h1>
-                        <p className="mt-0.5 text-sm text-[var(--tng-slate-500)]">{isFullAccess ? 'All offices' : userDepartment}</p>
+                        <p className="mt-0.5 text-sm text-[var(--tng-slate-500)]">
+                            {isFullAccess ? (department?.name ?? 'All offices') : userDepartment} · {figures.period.label}
+                        </p>
                     </div>
+                    <ReportDownload
+                        input={() => ({
+                            figures,
+                            rows: documentList.rows,
+                            totalRows: documentList.total,
+                            everyone: documentList.everyone,
+                            scope: isFullAccess ? String(department?.name ?? 'All offices') : userDepartment,
+                            filters: filterParts(filters, documentTypes, statusOptions, departments),
+                            preparedBy: { name: userName, role: userRoleName, office: userDepartment },
+                        })}
+                    />
                 </div>
 
                 <ReportFilters
@@ -479,8 +112,8 @@ export default function UnifiedDashboard({
                     onApply={applyFilters}
                 />
 
-                {/* ── KPI cards; Overdue turns red (instead of a banner) while documents are past their ARTA deadline ── */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 shrink-0">
+                {/* Documents / Completed / In Progress / Returned narrow this page to that status; Overdue turns red (instead of a banner) */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
                     <StatCard label="Documents" value={kpiMetrics.totalDocuments} icon={FileText} href={kpiLinks.total} />
                     <StatCard label="Completed" value={kpiMetrics.completedDocuments} icon={CheckCircle2} href={kpiLinks.completed} />
                     <StatCard label="In Progress" value={kpiMetrics.inProgressDocuments} icon={Clock} href={kpiLinks.inProgress} />
@@ -495,86 +128,20 @@ export default function UnifiedDashboard({
                     />
                 </div>
 
-                {/* Routed / Signed / Reviewed / Ongoing: open the Reports table on that tab */}
-                <nav aria-label="Document activity" className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--tng-slate-200)] bg-white px-3 py-2 shadow-xs">
-                    <span className="mr-1 px-1 text-[13px] font-medium text-slate-500">Activity</span>
-                    {activityLinks.map((item) => (
-                        <Link
-                            key={item.tab}
-                            href={item.href}
-                            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[13px] font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-[#0066cc]"
-                        >
-                            {item.label}
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[12px] font-semibold text-slate-800">{item.count}</span>
-                        </Link>
-                    ))}
-                </nav>
-
                 {/* ── LEGAL DEADLINES: the Mayor's ordinances to sign or veto ── */}
                 {pendingOrdinances && <PendingOrdinancesPanel items={pendingOrdinances} role={currentRole} />}
 
-                {/* ── LIVE KPI DATA VISUALIZATIONS SECTION (CHART.JS) ───────── */}
-                {/* Row 1: Department Bottlenecks (Bar Graph) & Workflow Status Distribution (Donut Chart) */}
-                <div className="tng-snap grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    {/* Chart 1: Department Bottlenecks (Bar Graph) */}
-                    <div className="rounded-2xl border border-[var(--tng-slate-200)] bg-white p-6 shadow-xs flex flex-col hover:border-blue-300 transition-colors">
-                        <div className="mb-4">
-                            <h2 className="text-[18px] md:text-[20px] font-medium text-[#0066cc]">
-                                Department Bottlenecks
-                            </h2>
-                            <p className="mt-0.5 text-xs text-[var(--tng-slate-500)]">Average days vs ARTA limit</p>
-                        </div>
+                <ReportCharts figures={figures} />
 
-                        <div className="h-72 w-full flex-1 relative pt-1">
-                            <Bar data={barChartData} options={barChartOptions} />
-                        </div>
-                    </div>
-
-                    {/* Chart 2: Workflow Status Distribution (Donut Chart) */}
-                    <div className="rounded-2xl border border-[var(--tng-slate-200)] bg-white p-6 shadow-xs flex flex-col hover:border-emerald-300 transition-colors">
-                        <div className="mb-4">
-                            <h2 className="text-[18px] md:text-[20px] font-medium text-[#0066cc]">
-                                Status Breakdown
-                            </h2>
-                        </div>
-
-                        <div className="h-72 w-full flex-1 relative pt-1">
-                            <Doughnut data={donutChartData} options={donutChartOptions} />
-                            {/* Center total document count inside donut cutout */}
-                            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none pb-7">
-                                <span className="text-2xl font-black text-[var(--tng-slate-900)]">
-                                    {kpiMetrics.totalDocuments}
-                                </span>
-                                <span className="text-[10px] uppercase font-bold text-[var(--tng-slate-400)] tracking-wider">
-                                    Total Docs
-                                </span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                {/* Row 2: Weekly Volume Trends (Line Chart - Full Width) */}
-                <div className="rounded-2xl border border-[var(--tng-slate-200)] bg-white p-6 shadow-xs flex flex-col hover:border-purple-300 transition-colors">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                        <div>
-                            <h2 className="text-[18px] md:text-[20px] font-medium text-[#0066cc]">
-                                Weekly Volume
-                            </h2>
-                            <p className="mt-0.5 text-xs text-[var(--tng-slate-500)]">Filings per weekday</p>
-                        </div>
-                        {peakDay.volume > 0 && (
-                            <span className="text-xs text-slate-500">
-                                Busiest: <strong className="font-semibold text-slate-700">{peakDay.day}</strong> ({peakDay.volume})
-                            </span>
-                        )}
-                    </div>
-
-                    <div className="h-72 w-full relative pt-2">
-                        <Line data={lineChartData} options={lineChartOptions} />
-                    </div>
-                </div>
+                {/* The documents counted above; each row opens the document */}
+                <ReportDocumentsTable
+                    list={documentList}
+                    currentRole={currentRole}
+                    tab={listTab}
+                    onTabChange={setListTab}
+                    filterLabel={filterSummary(filters, documentTypes, statusOptions, departments)}
+                />
             </div>
         </TrackngoLayout>
     );
 }
-
