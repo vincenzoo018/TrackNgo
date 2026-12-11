@@ -54,9 +54,16 @@ class VersionCleanupService
             $paths = [];
 
             if ($oldVersions->isNotEmpty()) {
-                // The signatures given on earlier versions (the signatories hold only those on the current one);
-                // their links to supporting files go with them
-                $inUse = DocumentSignatory::where('document_id', $id)->whereNotNull('signature_id')->pluck('signature_id');
+                // The signatures given on earlier versions (the signatories hold only those on the current one), except
+                // those a supporting file still carries: it did not change, so it kept them
+                $inUse = DocumentSignatory::where('document_id', $id)->whereNotNull('signature_id')->pluck('signature_id')
+                    ->merge(DB::table('document_attachment_signatures as links')
+                        ->join('document_attachments as files', 'files.attachment_id', '=', 'links.attachment_id')
+                        ->where('files.document_id', $id)
+                        ->whereNull('files.superseded_at')
+                        ->pluck('links.signature_id'))
+                    ->unique()
+                    ->values();
                 DigitalSignature::where('document_id', $id)
                     ->whereIn('revision_id', $oldVersions->pluck('revision_id'))
                     ->whereNotIn('signature_id', $inUse)
@@ -260,7 +267,7 @@ class VersionCleanupService
             && $document->hasFinalSignedCopy() && $disk->exists($signedMain);
 
         // Supporting files: each copy carries every signature given on that file
-        $signatures = app(\App\Services\Signature\SignatureService::class)->currentSignatureIds($document);
+        $signatures = app(\App\Services\Signature\SignatureService::class)->signatureIdsByFile($document);
         $files = DocumentAttachment::where('document_id', $document->document_id)->whereNull('kind')->whereNull('superseded_at')
             ->whereNotNull('signed_file_path')->orderBy('attachment_id')->get()
             ->filter(function (DocumentAttachment $file) use ($signatures, $disk) {

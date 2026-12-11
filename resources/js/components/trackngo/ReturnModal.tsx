@@ -6,8 +6,8 @@ import { BaseModal } from './BaseModal';
 /** Why a document goes back: 'content' (what the returner annotated) or 'supporting' (a supporting document is missing) */
 export type ReturnKind = 'content' | 'supporting';
 
-/** One of the returner's own open anchored comments */
-export type ReturnAnnotation = { quoted_text: string; comment: string };
+/** One of the returner's own open anchored comments, and the file it is on (only those files go back to be corrected) */
+export type ReturnAnnotation = { quoted_text: string; comment: string; file?: string };
 
 type ReturnModalProps = {
     open: boolean;
@@ -67,6 +67,8 @@ export function ReturnModal({ open, onClose, onConfirm, identifier, returnTo, an
     );
 
     const annotationCount = `${annotations.length} annotation${annotations.length === 1 ? '' : 's'} by you`;
+    // Only the annotated files go back to be corrected; the other files stay as they are
+    const files = [...new Set(annotations.map((a) => a.file).filter((f): f is string => Boolean(f)))];
 
     return (
         <BaseModal
@@ -124,13 +126,26 @@ export function ReturnModal({ open, onClose, onConfirm, identifier, returnTo, an
                 </div>
 
                 {type === 'content' && annotations.length > 0 && (
-                    <ul className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                        {annotations.map((a, i) => (
-                            <li key={i} className="truncate text-xs text-slate-600">
-                                <span className="font-medium text-slate-800">“{a.quoted_text}”</span> — {a.comment}
-                            </li>
-                        ))}
-                    </ul>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                        {files.length > 0 && (
+                            <p className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                                Files to correct:
+                                {files.map((name) => (
+                                    <span key={name} className="max-w-full truncate rounded-md bg-white px-1.5 py-0.5 font-medium text-slate-800 ring-1 ring-slate-200">
+                                        {name}
+                                    </span>
+                                ))}
+                            </p>
+                        )}
+                        <ul className={cn('max-h-28 space-y-1 overflow-y-auto', files.length > 0 && 'mt-2 border-t border-slate-200 pt-2')}>
+                            {annotations.map((a, i) => (
+                                <li key={i} className="truncate text-xs text-slate-600">
+                                    {files.length > 1 && a.file && <span className="text-slate-400">{a.file} · </span>}
+                                    <span className="font-medium text-slate-800">“{a.quoted_text}”</span> — {a.comment}
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
                 )}
 
                 <div>

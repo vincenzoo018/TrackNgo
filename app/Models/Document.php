@@ -63,6 +63,8 @@ class Document extends Model
         'return_reason',
         // Why it was returned: self::RETURN_CONTENT or self::RETURN_SUPPORTING (null once resubmitted)
         'return_type',
+        // Content correction: the files the returner annotated, the only ones the uploader may change (correctableFiles)
+        'return_files',
         'requires_signature',
         'route_based',
         'signed_file_path',
@@ -85,6 +87,7 @@ class Document extends Model
         'paper_received_at' => 'datetime',
         'requires_signature' => 'boolean',
         'route_based' => 'boolean',
+        'return_files' => 'array',
         'signed_copy_signatures' => 'integer',
         'mayor_received_at' => 'datetime',
         'mayor_action_due_date' => DateOnly::class,
@@ -113,6 +116,35 @@ class Document extends Model
     public const RETURN_SUPPORTING = 'supporting';
 
     public const RETURN_TYPES = [self::RETURN_CONTENT, self::RETURN_SUPPORTING];
+
+    /**
+     * The files the uploader may change while the document is returned: "main" and/or supporting file ids. A content
+     * correction sends back only the files the returner annotated; a missing supporting document changes no file
+     * (the correction attaches it). Null: no limit (not returned, or returned before this rule).
+     *
+     * @return list<string|int>|null
+     */
+    public function correctableFiles(): ?array
+    {
+        if (strtolower((string) $this->status) !== 'returned') {
+            return null;
+        }
+        if ($this->return_type === self::RETURN_SUPPORTING) {
+            return [];
+        }
+
+        return $this->return_type === self::RETURN_CONTENT && is_array($this->return_files)
+            ? array_map(fn ($target) => $target === 'main' ? 'main' : (int) $target, $this->return_files)
+            : null;
+    }
+
+    /** Whether the uploader may change this file now: 'main' or a supporting file id */
+    public function mayCorrect(string|int $target): bool
+    {
+        $files = $this->correctableFiles();
+
+        return $files === null || in_array($target === 'main' ? 'main' : (int) $target, $files, true);
+    }
 
     protected static function booted(): void
     {

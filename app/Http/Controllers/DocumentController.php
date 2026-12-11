@@ -80,6 +80,8 @@ class DocumentController extends Controller
         $document->setAttribute('can_save_digital_copy', $digitalCopyAllowed);
         // Returned to its uploader: the files they uploaded and may edit in the system, and their private drafts
         $edits = app(\App\Services\Document\DocumentEditService::class);
+        // Returned for content correction: the files sent back (the annotated ones); the others stay as approved
+        $document->setAttribute('correction_files', $canView ? $edits->correctionFiles($document, $user) : null);
         $document->setAttribute('edit_info', $canView ? [
             'files'  => $edits->editableFiles($document, $user),
             'drafts' => $edits->draftsFor($document, $user)->map(fn (\App\Models\DocumentFileDraft $draft) => [
@@ -433,6 +435,27 @@ class DocumentController extends Controller
                 'note.required' => 'Describe what you corrected.',
                 'note.min'      => 'Describe the correction in a few words.',
             ]);
+        } elseif ($request->input('mode') === 'correct') {
+            // mode=correct (returned for content correction): a corrected file for each annotated file, the main one
+            // as a new version and supporting ones in place of the earlier file; files edited in the system go too
+            if ($request->hasFile('main_file')) {
+                Gate::authorize('createRevision', Document::findOrFail($id));
+            }
+            $request->validate([
+                'main_file'      => 'nullable|file|mimes:' . implode(',', StoreDocumentRequest::VIEWABLE_TYPES) . '|max:' . StoreDocumentRequest::APP_MAX_UPLOAD_KB,
+                'ocr_text'       => 'nullable|string',
+                'replacements'   => 'nullable|array|max:' . StoreDocumentRequest::MAX_FILES,
+                'replacements.*' => 'file|mimes:' . implode(',', StoreDocumentRequest::VIEWABLE_TYPES) . '|max:' . StoreDocumentRequest::APP_MAX_UPLOAD_KB,
+                'replacements_ocr_text'   => 'nullable|array|max:' . StoreDocumentRequest::MAX_FILES,
+                'replacements_ocr_text.*' => 'nullable|string',
+                'note'           => 'required|string|min:5|max:500',
+            ], StoreDocumentRevisionRequest::fileMessages('main_file') + [
+                'replacements.*.mimes'    => 'Files must be PDF, Word (.docx) or images (PNG/JPG).',
+                'replacements.*.max'      => 'Each file must not be larger than ' . (StoreDocumentRequest::APP_MAX_UPLOAD_KB / 1024) . ' MB.',
+                'replacements.*.uploaded' => 'A file could not be uploaded. The server accepts files up to ' . StoreDocumentRequest::maxUploadLabel() . '.',
+                'note.required'           => 'Describe what you corrected.',
+                'note.min'                => 'Describe the correction in a few words.',
+            ]);
         } elseif ($request->input('mode') === 'version') {
             // mode=version: the corrected main file becomes a new version (earlier versions are kept), with a reason
             Gate::authorize('createRevision', Document::findOrFail($id));
@@ -461,12 +484,15 @@ class DocumentController extends Controller
         }
 
         $actor = $request->user() ?: auth()->user();
+        $mode = $request->input('mode');
         $document = $this->documentService->executeWorkflowAction((int) $id, 'resubmit', [
-            'files'     => in_array($request->input('mode'), ['version', 'paper', 'edits'], true) ? [] : $request->file('files', []),
+            'files'     => in_array($mode, ['version', 'paper', 'edits', 'correct'], true) ? [] : $request->file('files', []),
             'note'      => $request->input('note'),
-            'main_file' => $request->input('mode') === 'version' ? $request->file('main_file') : null,
+            'main_file' => in_array($mode, ['version', 'correct'], true) ? $request->file('main_file') : null,
             'ocr_text'  => $request->input('ocr_text'),
             'files_ocr_text' => (array) $request->input('files_ocr_text', []),
+            'replacements'   => $mode === 'correct' ? (array) $request->file('replacements', []) : [],
+            'replacements_ocr_text' => $mode === 'correct' ? (array) $request->input('replacements_ocr_text', []) : [],
         ], $actor, $request->ip());
 
         $document->load('currentHolder');

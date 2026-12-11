@@ -74,17 +74,19 @@ abstract class TestCase extends BaseTestCase
     }
 
     /**
-     * An open anchored comment by $user (default: the signed-in user) on the document: returning a document for
-     * content correction needs one (DocumentWorkflowService::returnDocument).
+     * An open anchored comment by $user (default: the signed-in user) on the document's main file, or on one of its
+     * supporting files ($attachmentId): returning a document for content correction needs one, and only the annotated
+     * files go back to be changed (DocumentWorkflowService::returnDocument).
      */
-    protected function annotate(Document|int $document, ?User $user = null, string $passage = 'Lot 12'): DocumentComment
+    protected function annotate(Document|int $document, ?User $user = null, string $passage = 'Lot 12', ?int $attachmentId = null): DocumentComment
     {
         return DocumentComment::create([
-            'document_id' => $document instanceof Document ? $document->document_id : $document,
-            'user_id'     => ($user ?? auth()->user())->id,
-            'comment'     => 'Change this',
-            'is_anchored' => true,
-            'quoted_text' => $passage,
+            'document_id'   => $document instanceof Document ? $document->document_id : $document,
+            'user_id'       => ($user ?? auth()->user())->id,
+            'comment'       => 'Change this',
+            'is_anchored'   => true,
+            'quoted_text'   => $passage,
+            'attachment_id' => $attachmentId,
         ]);
     }
 }

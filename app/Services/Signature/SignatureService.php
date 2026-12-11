@@ -57,7 +57,11 @@ class SignatureService implements SignatureServiceInterface
             ]);
         }
 
-        $supportingFiles = $this->signableAttachments($document, $attachmentIds);
+        // A file that kept their signature from before a new version of the main document is not signed twice
+        $alreadySigned = $this->filesSignedBy($document, [(int) $actor->id, (int) $signingFor?->id]);
+        $supportingFiles = $this->signableAttachments($document, $attachmentIds)
+            ->reject(fn (DocumentAttachment $file) => in_array((int) $file->attachment_id, $alreadySigned, true))
+            ->values();
 
         $signedAt = now();
         $fileHash = $document->attachment_path && Storage::disk(Document::FILE_DISK)->exists($document->attachment_path)
@@ -233,7 +237,7 @@ class SignatureService implements SignatureServiceInterface
         }
         $attachment = DocumentAttachment::where('document_id', $document->document_id)->findOrFail($attachmentId);
 
-        $signed = count($this->currentSignatureIds($document)[$attachment->attachment_id] ?? []);
+        $signed = count($this->signatureIdsByFile($document)[$attachment->attachment_id] ?? []);
         if ($signed === 0) {
             throw ValidationException::withMessages(['file' => 'Nobody has signed this file yet.']);
         }
@@ -251,7 +255,7 @@ class SignatureService implements SignatureServiceInterface
                     throw ValidationException::withMessages(['file' => 'A newer version of this document was uploaded. Reload the page to stamp the signatures again.']);
                 }
                 $lockedFile = DocumentAttachment::whereKey($attachment->attachment_id)->lockForUpdate()->first();
-                if ($signatureCount > count($this->currentSignatureIds($locked)[$lockedFile->attachment_id] ?? [])) {
+                if ($signatureCount > count($this->signatureIdsByFile($locked)[$lockedFile->attachment_id] ?? [])) {
                     throw ValidationException::withMessages(['file' => 'The signed copy does not match the signatures on record. Reload the page and try again.']);
                 }
                 if ($lockedFile->signed_file_path && Storage::disk(Document::FILE_DISK)->exists($lockedFile->signed_file_path)
@@ -292,14 +296,41 @@ class SignatureService implements SignatureServiceInterface
     }
 
     /**
-     * For the document page: whether each supporting file can be signed, the signatures on it now (current version
-     * of the document) and whether anyone ever chose to sign it (the "Sign & Approve" choice starts with those ticked).
+     * For the document page: whether each supporting file can be signed, the signatures on it (kept while the file is
+     * unchanged, also across a new version of the main document) and whether anyone ever chose to sign it (the
+     * "Sign & Approve" choice starts with those ticked).
      *
      * @param  \Illuminate\Support\Collection<int, DocumentAttachment>  $attachments
      */
     public function presentAttachments(Document $document, $attachments)
     {
-        $current = $this->currentSignatureIds($document);
+        $current = $this->signatureIdsByFile($document);
+        // Signatures a file kept from before the main document's newer version (no signatory holds them now): sent
+        // with the file, in the signatories' shape, so its stamped copy and the signing panel still show them
+        $held = $document->signatories()->whereNotNull('signature_id')->pluck('signature_id')->map(fn ($id) => (int) $id)->all();
+        $signatures = DigitalSignature::with(['signer.role', 'signer.department'])
+            ->whereIn('signature_id', collect($current)->flatten()->unique()->all())
+            ->get()
+            ->keyBy('signature_id');
+        $earlier = fn (DigitalSignature $signature): array => [
+            'signatory_id' => 'file-' . $signature->signature_id,
+            'user_id'      => (int) $signature->signed_by_user_id,
+            'signature_id' => (int) $signature->signature_id,
+            'signed_at'    => $signature->signed_at?->toIso8601String(),
+            'signature'    => [
+                'signature_id'      => (int) $signature->signature_id,
+                'signature_image'   => $signature->signature_image,
+                'capacity'          => $signature->capacity,
+                'signed_by_user_id' => (int) $signature->signed_by_user_id,
+                'signer'            => ['name' => $signature->signer?->name],
+            ],
+            'user'         => [
+                'id'         => (int) $signature->signed_by_user_id,
+                'name'       => $signature->signer?->name,
+                'role'       => ['role_name' => $signature->signer?->role?->role_name],
+                'department' => ['department_name' => $signature->signer?->department?->department_name],
+            ],
+        ];
         // An edited supporting file counts as chosen before when any earlier version of it was
         $previous = DocumentAttachment::where('document_id', $document->document_id)->pluck('previous_attachment_id', 'attachment_id')->all();
         $signedBefore = DB::table('document_attachment_signatures')
@@ -319,9 +350,19 @@ class SignatureService implements SignatureServiceInterface
             return false;
         };
 
-        return $attachments->each(function (DocumentAttachment $attachment) use ($current, $chosenBefore) {
+        return $attachments->each(function (DocumentAttachment $attachment) use ($current, $chosenBefore, $held, $signatures, $earlier) {
+            $ids = $current[$attachment->attachment_id] ?? [];
             $attachment->setAttribute('stampable', $attachment->isStampable());
-            $attachment->setAttribute('signature_ids', $current[$attachment->attachment_id] ?? []);
+            $attachment->setAttribute('signature_ids', $ids);
+            // Who signed it (each signature's signer), so a signer sees the files that already carry theirs
+            $attachment->setAttribute('signed_by', array_values(array_unique(array_filter(array_map(
+                fn (int $id) => (int) $signatures->get($id)?->signed_by_user_id,
+                $ids,
+            )))));
+            $attachment->setAttribute('earlier_signers', array_values(array_map(
+                fn (int $id) => $earlier($signatures->get($id)),
+                array_filter($ids, fn (int $id) => !in_array($id, $held, true) && $signatures->has($id)),
+            )));
             $attachment->setAttribute('signed_before', $chosenBefore((int) $attachment->attachment_id));
         });
     }
@@ -351,7 +392,8 @@ class SignatureService implements SignatureServiceInterface
             return null;
         }
 
-        $already = $signature->attachments()->pluck('document_attachments.attachment_id')->map(fn ($id) => (int) $id)->all();
+        // (a file may carry their signature from before a new version of the main document)
+        $already = $this->filesSignedBy($document, [(int) $actor->id, (int) $officialId]);
         $newFiles = $this->signableAttachments($document, $attachmentIds)
             ->reject(fn (DocumentAttachment $file) => in_array((int) $file->attachment_id, $already, true))
             ->values();
@@ -387,44 +429,43 @@ class SignatureService implements SignatureServiceInterface
     }
 
     /**
-     * A new version of the main document clears every signature (everyone signs it again), so the stamped copies of
-     * the supporting files are cleared as well; the files are deleted once the change is saved.
-     */
-    public function clearSupportingSignedCopies(Document $document): int
-    {
-        // (a copy that became the file itself, on a finished document, is never cleared)
-        $files = DocumentAttachment::where('document_id', $document->document_id)->whereNotNull('signed_file_path')
-            ->whereColumn('signed_file_path', '!=', 'file_path')->get();
-        $paths = $files->pluck('signed_file_path')->filter()->values()->all();
-        foreach ($files as $file) {
-            $file->update(['signed_file_path' => null, 'signed_copy_signatures' => 0]);
-        }
-        if ($paths !== []) {
-            DB::afterCommit(fn () => Storage::disk(Document::FILE_DISK)->delete($paths));
-        }
-
-        return count($paths);
-    }
-
-    /**
-     * attachment id => the signatures on it that count now: those of the signatories' current signatures (a new
-     * version of the document clears them, the earlier ones stay with the version they were made on)
+     * attachment id => the signatures stamped on that supporting file, in signing order. A file keeps them while it
+     * is unchanged, also when the main document gets a new version (only the main file is signed again); an edited
+     * or corrected file is a new file and is signed again.
      *
      * @return array<int, list<int>>
      */
-    public function currentSignatureIds(Document $document): array
+    public function signatureIdsByFile(Document $document): array
     {
-        $current = $document->signatories()->whereNotNull('signature_id')->pluck('signature_id');
-        if ($current->isEmpty()) {
-            return [];
-        }
-
-        return DB::table('document_attachment_signatures')
-            ->whereIn('signature_id', $current)
-            ->orderBy('signature_id')
-            ->get(['attachment_id', 'signature_id'])
+        return DB::table('document_attachment_signatures as links')
+            ->join('document_attachments as files', 'files.attachment_id', '=', 'links.attachment_id')
+            ->join('digital_signatures as signatures', 'signatures.signature_id', '=', 'links.signature_id')
+            ->where('files.document_id', $document->document_id)
+            ->orderBy('signatures.signed_at')
+            ->orderBy('links.signature_id')
+            ->get(['links.attachment_id', 'links.signature_id'])
             ->groupBy('attachment_id')
             ->map(fn ($rows) => $rows->pluck('signature_id')->map(fn ($id) => (int) $id)->values()->all())
+            ->all();
+    }
+
+    /**
+     * The supporting files that already carry a signature of one of these people (a signer whose signature a file
+     * kept from before a new version of the main document does not sign it again)
+     *
+     * @param  list<int>  $userIds
+     * @return list<int>
+     */
+    private function filesSignedBy(Document $document, array $userIds): array
+    {
+        return DB::table('document_attachment_signatures as links')
+            ->join('document_attachments as files', 'files.attachment_id', '=', 'links.attachment_id')
+            ->join('digital_signatures as signatures', 'signatures.signature_id', '=', 'links.signature_id')
+            ->where('files.document_id', $document->document_id)
+            ->whereIn('signatures.signed_by_user_id', array_values(array_filter($userIds)))
+            ->distinct()
+            ->pluck('links.attachment_id')
+            ->map(fn ($id) => (int) $id)
             ->all();
     }
 

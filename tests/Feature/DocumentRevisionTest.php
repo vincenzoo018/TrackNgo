@@ -242,11 +242,13 @@ class DocumentRevisionTest extends TestCase
         $this->assertSame($v1->revision_id, DigitalSignature::where('signed_by_user_id', $this->mayor->id)->sole()->revision_id);
         $this->assertTrue(Storage::disk('local')->exists('documents/signed/v1.pdf'));
 
-        // Still with the clerk until resent; then the Mayor re-checks and signs Version 2, then the engineer
+        // Still with the clerk until resent (only the annotated main file changes: no new file is added; the new
+        // version is the correction); then the Mayor re-checks and signs Version 2, then the engineer
         $this->assertSame(['Returned', $this->clerk->id], [$doc->status, $doc->current_holder_id]);
         $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/resubmit", [
             'files' => [UploadedFile::fake()->create('cover-letter.pdf', 10, 'application/pdf')],
-        ])->assertSessionHasNoErrors();
+        ])->assertSessionHasErrors('files');
+        $this->post("/documents/{$doc->document_id}/resubmit", ['mode' => 'correct', 'note' => 'Corrected the lot number'])->assertSessionHasNoErrors();
         $this->assertSame($this->mayor->id, $doc->refresh()->current_holder_id);
         $this->approve($this->mayor, $doc);
         $this->assertSame($this->engineer->id, $doc->refresh()->current_holder_id);

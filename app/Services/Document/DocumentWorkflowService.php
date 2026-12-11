@@ -695,8 +695,10 @@ class DocumentWorkflowService
      * Clerk at release), it stays with them for correction.
      *
      * $type says why: Document::RETURN_CONTENT needs at least one open (not Fixed) anchored comment by the person
-     * returning it, so the uploader sees exactly what to change (paper-only documents have no file to annotate);
-     * Document::RETURN_SUPPORTING means a supporting document is missing, and the correction must attach one.
+     * returning it, so the uploader sees exactly what to change (paper-only documents have no file to annotate), and
+     * only the files carrying those comments go back to be changed (return_files): the others stay as approved, with
+     * their signatures. Document::RETURN_SUPPORTING means a supporting document is missing: the correction attaches
+     * one and changes no file.
      */
     public function returnDocument(Document $document, string $reason, User $actor, ?string $ip = null, ?string $type = null): Document
     {
@@ -706,10 +708,15 @@ class DocumentWorkflowService
         if (!in_array($type, Document::RETURN_TYPES, true)) {
             throw ValidationException::withMessages(['return_type' => 'Choose why the document is returned.']);
         }
-        if ($type === Document::RETURN_CONTENT && !$document->is_physical && !self::hasOpenAnnotation($document, $actor)) {
-            throw ValidationException::withMessages([
-                'return_type' => 'Annotate the parts to change first: select the text in the document and add an anchored comment.',
-            ]);
+        // Content correction: only the files the returner annotated go back to be changed; the others stay as approved
+        $returnFiles = null;
+        if ($type === Document::RETURN_CONTENT && !$document->is_physical) {
+            $returnFiles = self::annotatedFiles($document, $actor);
+            if ($returnFiles === []) {
+                throw ValidationException::withMessages([
+                    'return_type' => 'Annotate the parts to change first: select the text in the document and add an anchored comment.',
+                ]);
+            }
         }
         $typeLabel = self::returnTypeLabel($type);
         $uploader = $this->uploaderFor($document);
@@ -727,7 +734,7 @@ class DocumentWorkflowService
         $targetHolder = $delivery['holder'] ?? $uploader;
         $targetDeptId = $delivery['columns']['current_holder_department_id'];
 
-        $returnSlip = DB::transaction(function () use ($document, $reason, $type, $typeLabel, $actor, $ip, $uploader, $actingFor, $selfReturn, $fromDeptId, $delivery, $targetHolder, $targetDeptId) {
+        $returnSlip = DB::transaction(function () use ($document, $reason, $type, $typeLabel, $returnFiles, $actor, $ip, $uploader, $actingFor, $selfReturn, $fromDeptId, $delivery, $targetHolder, $targetDeptId) {
             $rechecks = 0;
             if ($document->route_based) {
                 // SET reads the row as it was, so the earlier approval moves into previously_approved_at
@@ -743,6 +750,7 @@ class DocumentWorkflowService
                 'status'        => 'Returned',
                 'return_reason' => $reason,
                 'return_type'   => $type,
+                'return_files'  => $returnFiles,
             ] + $delivery['columns']);
 
             $slip = RoutingSlip::create([
@@ -766,6 +774,7 @@ class DocumentWorkflowService
                 description: ($selfReturn ? "Document kept for {$typeLabel} by {$targetHolder->name}" : "Document returned for {$typeLabel} to {$targetHolder->name}")
                     . ($delivery['columns']['held_for_user_id'] && (int) $targetHolder->id !== (int) $uploader->id ? " (Officer-in-Charge for {$uploader->name})" : '')
                     . ', who uploaded it.'
+                    . ($returnFiles ? ' Files to correct: ' . implode(', ', self::correctionFileNames($document, $returnFiles)) . '.' : '')
                     . ($rechecks ? " The {$rechecks} approval(s) given so far are checked again after the correction." : '')
                     . " Reason: {$reason}",
                 actor: $actor,
@@ -804,14 +813,108 @@ class DocumentWorkflowService
         }
     }
 
-    /** The person has an anchored comment on the document that the uploader has not marked Fixed */
-    public static function hasOpenAnnotation(Document $document, User $user): bool
+    /**
+     * The files this person annotated as they are now (open anchored comments): "main" and/or supporting file ids,
+     * main first. A comment on an earlier version of a file is about a file already replaced, so it does not send
+     * the corrected one back; one on the digital copy counts for the main document, whose pages it was built from.
+     *
+     * @return list<string|int>
+     */
+    public static function annotatedFiles(Document $document, User $user): array
     {
-        return \App\Models\DocumentComment::where('document_id', $document->document_id)
+        $annotated = \App\Models\DocumentComment::where('document_id', $document->document_id)
             ->where('user_id', $user->id)
             ->where('is_anchored', true)
             ->whereNull('fixed_at')
+            ->get(['attachment_id', 'version_number']);
+        if ($annotated->isEmpty()) {
+            return [];
+        }
+
+        $files = DocumentAttachment::where('document_id', $document->document_id)->get()->keyBy('attachment_id');
+        $mainVersion = $document->currentVersionNumber();
+        $main = false;
+        $ids = [];
+        foreach ($annotated as $comment) {
+            if (!$comment->attachment_id) {
+                // (older comments do not say which version they are on)
+                $main = $main || $comment->version_number === null || (int) $comment->version_number === $mainVersion;
+                continue;
+            }
+            $file = $files->get($comment->attachment_id);
+            if ($file && $file->kind !== null) {
+                $main = true;
+            } elseif ($file && !$file->isSuperseded()) {
+                $ids[(int) $file->attachment_id] = (int) $file->attachment_id;
+            }
+        }
+        ksort($ids);
+
+        return array_merge($main ? ['main'] : [], array_values($ids));
+    }
+
+    /**
+     * The names of the files a correction targets ("main" and/or supporting file ids)
+     *
+     * @param  list<string|int>  $targets
+     * @return list<string>
+     */
+    public static function correctionFileNames(Document $document, array $targets): array
+    {
+        $names = DocumentAttachment::where('document_id', $document->document_id)
+            ->whereIn('attachment_id', array_filter($targets, 'is_int'))
+            ->pluck('file_name', 'attachment_id');
+
+        return array_values(array_filter(array_map(
+            fn ($target) => $target === 'main' ? app(DocumentEditService::class)->mainFileName($document) : $names->get($target),
+            $targets,
+        )));
+    }
+
+    /** The main document got a new version after it was last returned (the audit trail keeps the order) */
+    private function mainReplacedSinceReturn(Document $document): bool
+    {
+        $returned = AuditTrail::where('document_id', $document->document_id)->where('action', 'Return')->max('audit_id');
+
+        return $returned !== null && AuditTrail::where('document_id', $document->document_id)
+            ->where('action', 'Revision Created')
+            ->where('audit_id', '>', $returned)
             ->exists();
+    }
+
+    /**
+     * The corrected files sent in place of supporting files (supporting file id => file): each must be a current
+     * supporting file of this document that the uploader may change now (one they uploaded, and annotated when it was
+     * returned for content correction), and not also edited in the system.
+     *
+     * @param  array<int|string, mixed>  $replacements
+     * @param  array<int|string, string|null>  $texts
+     * @return list<array{attachment: DocumentAttachment, file: UploadedFile, text: ?string}>
+     */
+    private function replacementsFor(Document $document, array $replacements, array $texts, User $actor, DocumentEditService $edits): array
+    {
+        $chosen = [];
+        foreach ($replacements as $id => $file) {
+            $attachment = $file instanceof UploadedFile && ctype_digit((string) $id)
+                ? DocumentAttachment::where('document_id', $document->document_id)->find((int) $id)
+                : null;
+            if (!$attachment) {
+                throw ValidationException::withMessages(['replacements' => 'That file is not part of this document. Reload the page and try again.']);
+            }
+            if (!$edits->mayChangeAttachment($document, $attachment, $actor)) {
+                throw ValidationException::withMessages(['replacements' => $document->mayCorrect((int) $attachment->attachment_id) && !$attachment->isSuperseded()
+                    ? "Only the person who uploaded {$attachment->file_name} can correct it."
+                    : "{$attachment->file_name} was not annotated, so it stays as it is. Correct only the annotated files."]);
+            }
+            if ($edits->hasDraftFor($document, (int) $attachment->attachment_id, $actor)) {
+                throw ValidationException::withMessages([
+                    'replacements' => "You also edited {$attachment->file_name} in the system. Keep one: discard that draft or remove the uploaded file.",
+                ]);
+            }
+            $chosen[] = ['attachment' => $attachment, 'file' => $file, 'text' => $texts[$id] ?? null];
+        }
+
+        return $chosen;
     }
 
     /** "content correction" / "a missing supporting document", as in "returned for …" */
@@ -828,29 +931,51 @@ class DocumentWorkflowService
      * who approved before checks the correction (a "Re-check" step), then whoever returned it, then the rest.
      * Documents on the older fixed flow have no route to walk again, so they go straight back to whoever returned it.
      *
+     * Returned for content correction, only the files the returner annotated change (Document::correctableFiles):
+     * edited in the system, a corrected main file, or a corrected file in place of an annotated supporting file
+     * ($replacements: supporting file id => file; the earlier one is kept as its earlier version). No new file is
+     * added. Returned for a missing supporting document, the new files are added and no existing file changes.
+     *
      * @param  \Illuminate\Http\UploadedFile[]  $files
+     * @param  array<int, string|null>  $filesOcrText  the text read from each of $files in the browser (same keys)
+     * @param  array<int|string, UploadedFile>  $replacements
+     * @param  array<int|string, string|null>  $replacementsOcrText  the text read from each replacement (same keys)
      */
-    /** @param  array<int, string|null>  $filesOcrText  the text read from each of $files in the browser (same keys) */
-    public function resubmit(Document $document, array $files, ?string $note, User $actor, ?string $ip = null, ?UploadedFile $mainFile = null, ?string $ocrText = null, array $filesOcrText = []): Document
+    public function resubmit(Document $document, array $files, ?string $note, User $actor, ?string $ip = null, ?UploadedFile $mainFile = null, ?string $ocrText = null, array $filesOcrText = [], array $replacements = [], array $replacementsOcrText = []): Document
     {
         if (strtolower((string) $document->status) !== 'returned') {
             throw ValidationException::withMessages(['files' => 'Only a returned document can be corrected and resubmitted.']);
         }
         // A paper-only document is corrected on paper: it is simply resent along its route
         $paper = (bool) $document->is_physical;
-        if ($paper && ($mainFile || $files !== [])) {
+        if ($paper && ($mainFile || $files !== [] || $replacements !== [])) {
             throw ValidationException::withMessages(['files' => 'A paper-only document has no files. Correct the paper and resend it.']);
         }
         // Files edited in the system (DocumentEditService) are part of the correction too
         $edits = app(DocumentEditService::class);
         $hasDrafts = !$paper && $edits->hasDrafts($document, $actor);
-        if (!$paper && !$mainFile && $files === [] && !$hasDrafts) {
-            throw ValidationException::withMessages(['files' => 'Attach the corrected file or at least one supporting file, or edit the document first.']);
+        $annotatedOnly = !$paper && $document->return_type === Document::RETURN_CONTENT && $document->correctableFiles() !== null;
+        // (a corrected main file already uploaded as a new version since the return is the correction too)
+        $replacedSinceReturn = $annotatedOnly && $document->mayCorrect('main') && $this->mainReplacedSinceReturn($document);
+        if (!$paper && !$mainFile && $files === [] && $replacements === [] && !$hasDrafts && !$replacedSinceReturn) {
+            throw ValidationException::withMessages(['files' => $annotatedOnly
+                ? 'Correct at least one of the annotated files: edit it in the system, or upload its corrected file.'
+                : 'Attach the corrected file or at least one supporting file, or edit the document first.']);
         }
         // Returned for a missing supporting document: the correction brings it
         if (!$paper && $document->return_type === Document::RETURN_SUPPORTING && $files === []) {
             throw ValidationException::withMessages(['files' => 'Attach the missing supporting document.']);
         }
+        // Only the annotated files change: the main document only when it was annotated, and no new file
+        if ($mainFile && !$document->mayCorrect('main')) {
+            throw ValidationException::withMessages(['main_file' => $document->return_type === Document::RETURN_SUPPORTING
+                ? 'This document was returned for a missing supporting document. Attach it; the main document stays as it is.'
+                : 'The main document was not annotated, so it stays as it is. Correct only the annotated files.']);
+        }
+        if ($annotatedOnly && $files !== []) {
+            throw ValidationException::withMessages(['files' => 'Only the annotated files can be corrected. New files are not added to a content correction.']);
+        }
+        $replaced = $this->replacementsFor($document, $replacements, $replacementsOcrText, $actor, $edits);
         if ($mainFile && $edits->hasMainDraft($document, $actor)) {
             throw ValidationException::withMessages([
                 'main_file' => 'You also edited the main document in the system. Keep one: discard that draft or remove the uploaded file.',
@@ -883,7 +1008,7 @@ class DocumentWorkflowService
         $storedPaths = [];
 
         try {
-            $delivery = DB::transaction(function () use ($document, $files, $filesOcrText, $note, $reason, $actor, $ip, $version, $mainFile, $ocrText, $actingFor, $actingAs, $returner, $edits, $hasDrafts, &$storedPaths) {
+            $delivery = DB::transaction(function () use ($document, $files, $filesOcrText, $replaced, $note, $reason, $actor, $ip, $version, $mainFile, $ocrText, $actingFor, $actingAs, $returner, $edits, $hasDrafts, &$storedPaths) {
                 $fileNames = [];
                 $revision = null;
 
@@ -916,6 +1041,31 @@ class DocumentWorkflowService
                     }
                 }
 
+                // A corrected file in place of an annotated supporting file: the earlier one is kept as its earlier version
+                foreach ($replaced as ['attachment' => $attachment, 'file' => $file, 'text' => $text]) {
+                    $current = DocumentAttachment::whereKey($attachment->attachment_id)->lockForUpdate()->first();
+                    if (!$current || $current->isSuperseded()) {
+                        throw ValidationException::withMessages(['replacements' => "{$attachment->file_name} changed meanwhile. Reload the page and try again."]);
+                    }
+                    $path = $file->store('attachments', Document::FILE_DISK);
+                    $storedPaths[] = $path;
+                    $corrected = DocumentAttachment::create([
+                        'document_id'            => $document->document_id,
+                        'user_id'                => $actor->id,
+                        'file_name'              => $file->getClientOriginalName(),
+                        'file_path'              => $path,
+                        'file_size'              => $file->getSize(),
+                        'file_type'              => $file->getClientMimeType(),
+                        'ocr_text'               => DocumentAttachment::cleanText($text),
+                        'reason'                 => mb_substr($reason, 0, 255),
+                        'previous_attachment_id' => $current->attachment_id,
+                        'version_number'         => (int) $current->version_number + 1,
+                    ]);
+                    $current->update(['superseded_at' => now()]);
+                    $fileNames[] = "{$corrected->file_name} (corrected " . ($corrected->file_name === $current->file_name ? '' : "in place of {$current->file_name}, ")
+                        . "version {$corrected->version_number})";
+                }
+
                 foreach ($files as $index => $file) {
                     $path = $file->store('attachments', Document::FILE_DISK);
                     $storedPaths[] = $path;
@@ -940,7 +1090,7 @@ class DocumentWorkflowService
                     $official = app(DocumentRoute::class)->nextStop($document)?->user;
                     if (!$official) {
                         // Nobody else left on the route: the correction finishes it
-                        $document->update(['return_reason' => null, 'return_type' => null, 'version' => $version]);
+                        $document->update(['return_reason' => null, 'return_type' => null, 'return_files' => null, 'version' => $version]);
                         $this->logResubmitted($document, $fileNames, 'and the route is complete', $note, $actor, $ip);
                         $this->approveAndRouteToReceiving($document, $actor, $ip);
 
@@ -974,6 +1124,7 @@ class DocumentWorkflowService
                     'status'        => 'Sent',
                     'return_reason' => null,
                     'return_type'   => null,
+                    'return_files'  => null,
                     'version'       => $version,
                 ] + $delivery['columns'] + ($recheck ? [] : [
                     // Fixed flow: back to the returner's acceptance point (Mayor stage 4 → accept 5, internal ≤2, external 1)

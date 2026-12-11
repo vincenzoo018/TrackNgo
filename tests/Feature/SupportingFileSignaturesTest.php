@@ -21,8 +21,8 @@ use Tests\TestCase;
  * "Sign & Approve" with supporting files: a person who signs on the route chooses which of the document's supporting
  * files also get their signature (the main document always does). Each choice is kept with the signature (with a
  * fingerprint of the file), the page shows it so the next signer starts from it, each signed supporting file gets
- * its own stamped copy (viewed and downloaded with the PIN like the other files), and a new version of the main
- * document clears them (everyone signs again).
+ * its own stamped copy (viewed and downloaded with the PIN like the other files). A new version of the main document
+ * leaves them on the unchanged supporting files: only the main file is signed again.
  */
 class SupportingFileSignaturesTest extends TestCase
 {
@@ -223,33 +223,57 @@ class SupportingFileSignaturesTest extends TestCase
         $this->assertSame(1, AuditTrail::where('description', 'like', 'Signed copy of the attached file budget.pdf%')->count());
     }
 
-    public function test_a_new_version_clears_the_signed_supporting_files_and_the_choice_is_offered_again(): void
+    public function test_a_new_main_version_keeps_the_signatures_of_the_unchanged_supporting_files(): void
     {
         $doc = $this->fileDocument([[$this->engineer, true], [$this->mayor, true]]);
         ['budget.pdf' => $budget] = $this->files($doc);
         $this->signAndApprove($this->engineer, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
         $this->uploadCopy($this->mayor, $doc, $budget, 1)->assertOk();
         $signedCopy = $budget->refresh()->signed_file_path;
+        $engineerV1 = DigitalSignature::where('signed_by_user_id', $this->engineer->id)->sole();
 
-        // Returned to the clerk, who uploads Version 2: everyone signs again, the budget's stamped copy is cleared
+        // The Mayor annotates only the main document: only it goes back, and the clerk corrects it as Version 2
         $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
         $this->annotate($doc);
         $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number', 'return_type' => 'content'])->assertSessionHasNoErrors();
-        $this->actingAs($this->clerk)->postJson("/documents/{$doc->document_id}/revisions", [
-            'file' => UploadedFile::fake()->createWithContent('permit-v2.pdf', '%PDF-1.4 corrected'), 'reason' => 'Corrected the lot number',
-        ])->assertOk();
+        $this->assertSame(['main'], $doc->refresh()->return_files);
+        $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/resubmit", [
+            'mode' => 'correct', 'main_file' => UploadedFile::fake()->createWithContent('permit-v2.pdf', '%PDF-1.4 corrected'), 'note' => 'Corrected the lot number',
+        ])->assertSessionHasNoErrors();
 
+        // The budget did not change: it keeps the engineer's signature and its stamped copy
         $budget->refresh();
-        $this->assertSame([null, 0], [$budget->signed_file_path, $budget->signed_copy_signatures]);
-        Storage::disk('local')->assertMissing($signedCopy);
-        $this->assertStringContainsString('signed copies of 1 supporting file(s) were cleared', AuditTrail::where('action', 'Revision Created')->sole()->description);
+        $this->assertSame([$signedCopy, 1], [$budget->signed_file_path, $budget->signed_copy_signatures]);
+        Storage::disk('local')->assertExists($signedCopy);
+        $this->assertStringContainsString('1 signed supporting file(s) did not change and keep their signatures', AuditTrail::where('action', 'Revision Created')->sole()->description);
+        $page = $this->pageFiles($this->engineer, 'department-head', $doc);
+        $this->assertSame([$engineerV1->signature_id], $page['budget.pdf']['signature_ids']);
+        $this->assertSame([$this->engineer->id], $page['budget.pdf']['signed_by']);
+        // ...shown with the signature it was stamped with, which no signatory holds now
+        $kept = $page['budget.pdf']['earlier_signers'];
+        $this->assertSame([[$engineerV1->signature_id, 'Engineer Staff', self::SIGNATURE_PNG]], array_map(
+            fn (array $s) => [$s['signature_id'], $s['user']['name'], $s['signature']['signature_image']],
+            $kept,
+        ));
+        // Its copy is still complete: nothing to stamp again
+        $this->uploadCopy($this->engineer, $doc, $budget, 1, 2)->assertOk()->assertJson(['signed_copy_signatures' => 1]);
+        $this->assertSame($signedCopy, $budget->refresh()->signed_file_path);
 
-        // The earlier choice is still offered first, but it no longer counts as signed
-        $page = $this->pageFiles($this->clerk, 'receiving', $doc);
-        $this->assertTrue($page['budget.pdf']['signed_before']);
-        $this->assertSame([], $page['budget.pdf']['signature_ids']);
-        // A copy stamped with the old signature is refused
-        $this->uploadCopy($this->clerk, $doc, $budget, 1, 2)->assertStatus(422);
+        // The engineer re-checks and signs Version 2; ticking the budget again does not sign it twice
+        $this->signAndApprove($this->engineer, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
+        $this->assertSame(2, DigitalSignature::where('signed_by_user_id', $this->engineer->id)->count());
+        $this->assertSame([$engineerV1->signature_id], $this->pageFiles($this->mayor, 'mayor', $doc)['budget.pdf']['signature_ids']);
+        $this->assertStringContainsString(
+            'stamped on the document (Version 2)',
+            AuditTrail::where('action', 'Digital Signature Stamped')->orderByDesc('audit_id')->first()->description,
+        );
+
+        // The Mayor signs last: the earlier version goes, but the signature the budget carries stays
+        $this->signAndApprove($this->mayor, $doc, [$budget->attachment_id])->assertSessionHasNoErrors();
+        $this->assertSame(1, \App\Models\DocumentRevision::where('document_id', $doc->document_id)->count());
+        $this->assertTrue(DigitalSignature::whereKey($engineerV1->signature_id)->exists());
+        $mayorSignature = DigitalSignature::where('signed_by_user_id', $this->mayor->id)->sole();
+        $this->assertSame([$engineerV1->signature_id, $mayorSignature->signature_id], $this->pageFiles($this->mayor, 'mayor', $doc)['budget.pdf']['signature_ids']);
     }
 
     public function test_a_signer_re_checking_a_correction_signs_the_supporting_file_attached_with_it(): void

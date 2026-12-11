@@ -193,8 +193,7 @@ class DocumentRouteTest extends TestCase
         $this->assertSame('Signature:Ricardo Tester:Under review:0', $this->current($doc));
 
         // Returned to the uploader (the clerk who filed it), not one stop back to the Mayor
-        $this->annotate($doc, $this->engineer);
-        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/return", ['reason' => 'Missing site plan', 'return_type' => 'content'])->assertSessionHasNoErrors();
+        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/return", ['reason' => 'Missing site plan', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
         $doc->refresh();
         $this->assertSame(['Returned', $this->clerk->id], [$doc->status, $doc->current_holder_id]);
         $this->assertSame([5, 1], [$doc->total_steps, $doc->current_step_index]); // back at the start, no extra steps
@@ -512,10 +511,12 @@ class DocumentRouteTest extends TestCase
         $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the budget annex', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
         $this->assertSame(['Returned', 'supporting'], [$doc->refresh()->status, $doc->return_type]);
 
-        // A new main version alone does not bring the missing document
-        $this->actingAs($this->healthHead)->post("/documents/{$doc->document_id}/resubmit", [
+        // Nothing attached, or a new main version instead: refused (the main document stays as it is)
+        $this->actingAs($this->healthHead)->post("/documents/{$doc->document_id}/resubmit", ['mode' => 'edits', 'note' => 'Nothing new'])
+            ->assertSessionHasErrors('files');
+        $this->post("/documents/{$doc->document_id}/resubmit", [
             'mode' => 'version', 'main_file' => UploadedFile::fake()->createWithContent('memo-v2.pdf', '%PDF-1.4 memo v2'), 'note' => 'New memo',
-        ])->assertSessionHasErrors(['files' => 'Attach the missing supporting document.']);
+        ])->assertForbidden();
         $this->assertSame('Returned', $doc->refresh()->status);
 
         $this->actingAs($this->healthHead)->post("/documents/{$doc->document_id}/resubmit", [

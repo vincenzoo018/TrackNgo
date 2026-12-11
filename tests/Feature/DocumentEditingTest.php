@@ -79,13 +79,17 @@ class DocumentEditingTest extends TestCase
         ], UploadedFile::fake()->createWithContent('permit.pdf', '%PDF-1.4 main permit v1'), $this->clerk);
     }
 
-    /** The engineer signs and approves, the Mayor returns it: it is back with the clerk, who uploaded it */
+    /**
+     * The engineer signs and approves, the Mayor annotates the main file and the budget and returns it: it is back
+     * with the clerk, who uploaded it (only annotated files can be edited)
+     */
     private function returnToUploader(Document $doc): void
     {
         $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
         $this->post("/documents/{$doc->document_id}/approve-next")->assertSessionHasNoErrors();
         $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
         $this->annotate($doc);
+        $this->annotate($doc, null, 'Total', $this->budget($doc)->attachment_id);
         $this->post("/documents/{$doc->document_id}/return", ['reason' => 'The lot number is wrong', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $this->assertSame(['Returned', $this->clerk->id], [$doc->refresh()->status, $doc->current_holder_id]);
     }
