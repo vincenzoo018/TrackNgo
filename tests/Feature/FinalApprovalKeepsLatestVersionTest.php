@@ -92,7 +92,8 @@ class FinalApprovalKeepsLatestVersionTest extends TestCase
 
         // The Mayor returns it; the clerk sends Version 2 of the main file
         $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number'])->assertSessionHasNoErrors();
+        $this->annotate($doc);
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/resubmit", [
             'mode' => 'version', 'main_file' => UploadedFile::fake()->createWithContent('permit-v2.pdf', '%PDF-1.4 corrected'), 'note' => 'Corrected the lot number',
         ])->assertSessionHasNoErrors();

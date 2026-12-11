@@ -193,7 +193,8 @@ class DocumentRouteTest extends TestCase
         $this->assertSame('Signature:Ricardo Tester:Under review:0', $this->current($doc));
 
         // Returned to the uploader (the clerk who filed it), not one stop back to the Mayor
-        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/return", ['reason' => 'Missing site plan'])->assertSessionHasNoErrors();
+        $this->annotate($doc, $this->engineer);
+        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/return", ['reason' => 'Missing site plan', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $doc->refresh();
         $this->assertSame(['Returned', $this->clerk->id], [$doc->status, $doc->current_holder_id]);
         $this->assertSame([5, 1], [$doc->total_steps, $doc->current_step_index]); // back at the start, no extra steps
@@ -251,7 +252,8 @@ class DocumentRouteTest extends TestCase
         $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
 
         // The Mayor spots a missing attachment: back to Department 1, who uploaded it
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the signed budget annex'])
+        $this->annotate($doc);
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the signed budget annex', 'return_type' => 'content'])
             ->assertSessionHasNoErrors()->assertSessionHas('success', 'Document returned to Elena Tester for correction.');
         $doc->refresh();
         $this->assertSame(['Returned', $this->healthHead->id], [$doc->status, $doc->current_holder_id]);
@@ -297,7 +299,7 @@ class DocumentRouteTest extends TestCase
         $doc = $this->latest();
         $this->approve($this->engineer, $doc);
         $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept");
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Missing annex'])->assertSessionHasNoErrors();
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Missing annex', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
 
         $row = fn (User $user, string $url) => collect($this->actingAs($user)->get($url)->assertOk()->viewData('page')['props']['dbDocuments'])
             ->firstWhere('document_id', $doc->document_id);
@@ -392,10 +394,11 @@ class DocumentRouteTest extends TestCase
 
         // A returned document is corrected by its uploader, not approved
         $this->approve($this->mayor, $doc);
-        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong form']);
+        $this->annotate($doc, $this->engineer);
+        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong form', 'return_type' => 'content']);
         $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/approve-next")->assertSessionHasErrors('route');
         // And it cannot be returned again while it is with the uploader
-        $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/return", ['reason' => 'Again'])->assertSessionHasErrors('reason');
+        $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/return", ['reason' => 'Again', 'return_type' => 'supporting'])->assertSessionHasErrors('reason');
     }
 
     public function test_the_signed_copy_is_rebuilt_after_every_signature(): void
@@ -469,5 +472,56 @@ class DocumentRouteTest extends TestCase
         $this->fileInternal($this->healthHead, [$this->stop($this->healthHead, true)])->assertSessionHasErrors(['forward_to' => 'Add at least one person after yourself.']);
 
         $this->assertSame(0, Document::count());
+    }
+    public function test_a_content_return_needs_the_returners_own_open_annotation(): void
+    {
+        $this->fileInternal($this->healthHead, [$this->stop($this->engineer, false), $this->stop($this->mayor, true)])->assertSessionHasNoErrors();
+        $doc = $this->latest();
+        $this->approve($this->engineer, $doc);
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
+        $return = fn () => $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Fix the amounts', 'return_type' => 'content']);
+
+        // A reason for the return is required
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Fix the amounts'])->assertSessionHasErrors('return_type');
+        // No annotation, someone else's annotation, or one already marked Fixed: refused
+        $return()->assertSessionHasErrors('return_type');
+        $this->annotate($doc, $this->engineer);
+        $return()->assertSessionHasErrors('return_type');
+        $this->annotate($doc, $this->mayor)->update(['fixed_at' => now(), 'fixed_by' => $this->healthHead->id]);
+        $return()->assertSessionHasErrors('return_type');
+        $this->assertNotSame('Returned', $doc->refresh()->status);
+
+        $this->annotate($doc, $this->mayor, 'Item 4');
+        $return()->assertSessionHasNoErrors();
+        $doc->refresh();
+        $this->assertSame(['Returned', 'content', $this->healthHead->id], [$doc->status, $doc->return_type, $doc->current_holder_id]);
+        $this->assertStringStartsWith('Returned to the uploader for content correction: Fix the amounts', \App\Models\RoutingSlip::where('document_id', $doc->document_id)->where('action', 'return')->sole()->instruction);
+
+        // Any correction is accepted; resubmitting clears the reason and its kind
+        $this->actingAs($this->healthHead)->post("/documents/{$doc->document_id}/resubmit", [
+            'mode' => 'version', 'main_file' => UploadedFile::fake()->createWithContent('memo-v2.pdf', '%PDF-1.4 memo v2'), 'note' => 'Fixed the amounts',
+        ])->assertSessionHasNoErrors();
+        $this->assertSame([null, null], [$doc->refresh()->return_reason, $doc->return_type]);
+    }
+
+    public function test_a_missing_supporting_document_return_needs_no_annotation_but_the_correction_must_attach_one(): void
+    {
+        $this->fileInternal($this->healthHead, [$this->stop($this->engineer, false), $this->stop($this->mayor, true)])->assertSessionHasNoErrors();
+        $doc = $this->latest();
+        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the budget annex', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
+        $this->assertSame(['Returned', 'supporting'], [$doc->refresh()->status, $doc->return_type]);
+
+        // A new main version alone does not bring the missing document
+        $this->actingAs($this->healthHead)->post("/documents/{$doc->document_id}/resubmit", [
+            'mode' => 'version', 'main_file' => UploadedFile::fake()->createWithContent('memo-v2.pdf', '%PDF-1.4 memo v2'), 'note' => 'New memo',
+        ])->assertSessionHasErrors(['files' => 'Attach the missing supporting document.']);
+        $this->assertSame('Returned', $doc->refresh()->status);
+
+        $this->actingAs($this->healthHead)->post("/documents/{$doc->document_id}/resubmit", [
+            'files' => [UploadedFile::fake()->create('annex.pdf', 10, 'application/pdf')],
+        ])->assertSessionHasNoErrors();
+        $doc->refresh();
+        $this->assertSame([$this->engineer->id, null], [$doc->current_holder_id, $doc->return_type]);
     }
 }

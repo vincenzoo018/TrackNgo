@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
-import { AlertCircle, UploadCloud, X } from 'lucide-react';
+import { AlertCircle, Loader2, UploadCloud, X } from 'lucide-react';
 import React, { useRef, useState } from 'react';
+import { fileKey, useSupportingFileText } from '@/hooks/use-supporting-file-text';
 import { ACCEPTED_FILE_TYPES, acceptFiles, useUploadLimits } from '@/lib/upload-files';
 import { cn } from '@/lib/utils';
 import { BaseModal } from './BaseModal';
@@ -47,7 +48,11 @@ export function DocumentCorrectionModal({ open, onClose, document: doc, returnRe
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [dragActive, setDragActive] = useState(false);
     const uploadLimits = useUploadLimits();
-    const canUploadVersion = Boolean(doc?.abilities?.create_revision);
+    // Each file is read like the main document (text, and a searchable PDF for a scan or photo)
+    const fileText = useSupportingFileText(uploadLimits.maxBytes);
+    // Returned for a missing supporting document: the correction attaches it (the server requires a supporting file)
+    const missingSupporting = doc?.return_type === 'supporting';
+    const canUploadVersion = Boolean(doc?.abilities?.create_revision) && !missingSupporting;
     const [mode, setMode] = useState<CorrectionMode>('files');
     const versionMode = canUploadVersion && mode === 'version';
     const mainFile = useVersionFile();
@@ -62,7 +67,9 @@ export function DocumentCorrectionModal({ open, onClose, document: doc, returnRe
     const recheckBy: string = doc?.route_info?.next_name ?? (doc?.route_info?.ends_with === 'release' ? 'Receiving' : returner);
     const destination = routed ? `will be resent to ${recheckBy} for re-check` : `will be sent back to ${returner}`;
     const submitLabel = routed ? `Submit & Resend to ${recheckBy}` : `Submit & Send Back to ${returner}`;
-    const ready = versionMode ? Boolean(mainFile.file) && !mainFile.reading && note.trim().length >= 5 : files.length > 0;
+    const ready = versionMode
+        ? Boolean(mainFile.file) && !mainFile.reading && note.trim().length >= 5
+        : files.length > 0 && fileText.reading.length === 0;
 
     // Several files at once (picker or drop); wrong types, oversized files and files past the limit are refused with the reason
     const addFiles = (list: FileList | null) => {
@@ -81,11 +88,13 @@ export function DocumentCorrectionModal({ open, onClose, document: doc, returnRe
         setErrorMessage(problems.length ? problems.join(' ') : null);
         if (accepted.length) {
             setFiles(prev => [...prev, ...accepted]);
+            fileText.read(accepted, (original, converted) => setFiles(prev => prev.map(f => (fileKey(f) === fileKey(original) ? converted : f))));
         }
     };
 
     const reset = () => {
         setFiles([]);
+        fileText.clear();
         setNote('');
         setErrorMessage(null);
         setMode('files');
@@ -97,7 +106,7 @@ export function DocumentCorrectionModal({ open, onClose, document: doc, returnRe
         if (!ready) {
             setErrorMessage(versionMode
                 ? 'Choose the corrected file and describe the correction.'
-                : 'Attach at least one corrected or missing file.');
+                : files.length > 0 ? 'Please wait until the files are read.' : 'Attach at least one corrected or missing file.');
             return;
         }
 
@@ -105,7 +114,7 @@ export function DocumentCorrectionModal({ open, onClose, document: doc, returnRe
         setErrorMessage(null);
         const payload = versionMode
             ? { mode: 'version', main_file: mainFile.file, note, ...(mainFile.ocrText ? { ocr_text: mainFile.ocrText } : {}) }
-            : { files, note };
+            : { files, files_ocr_text: files.map(f => fileText.textFor(f)), note };
         router.post(`/documents/${doc.document_id}/resubmit`, payload, {
             forceFormData: true,
             preserveScroll: true,
@@ -125,7 +134,7 @@ export function DocumentCorrectionModal({ open, onClose, document: doc, returnRe
         <BaseModal
             isOpen={open}
             onClose={isUploading ? () => {} : onClose}
-            title="Upload Document Correction"
+            title={missingSupporting ? 'Attach Missing Document' : 'Upload Document Correction'}
             identifier={docRef}
             description={versionMode
                 ? `Upload the corrected document as Version ${nextVersion}. ${docRef} ${destination}.`
@@ -157,7 +166,7 @@ export function DocumentCorrectionModal({ open, onClose, document: doc, returnRe
         >
             <div className="space-y-4">
                 <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-3.5">
-                    <p className="text-[12px] font-medium text-rose-700">Reason for return</p>
+                    <p className="text-[12px] font-medium text-rose-700">{missingSupporting ? 'Missing supporting document' : 'Reason for return'}</p>
                     <p className="mt-0.5 text-[14px] text-slate-900">{reasonText}</p>
                 </div>
 
@@ -227,7 +236,12 @@ export function DocumentCorrectionModal({ open, onClose, document: doc, returnRe
                                 <li key={`${file.name}-${idx}`} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2">
                                     <div className="min-w-0">
                                         <p className="truncate text-[13px] font-medium text-slate-800">{file.name}</p>
-                                        <p className="text-[12px] text-slate-500">{formatBytes(file.size)}</p>
+                                        <p className="flex items-center gap-1 text-[12px] text-slate-500">
+                                            {formatBytes(file.size)}
+                                            {fileText.isReading(file)
+                                                ? <><span aria-hidden="true">·</span><Loader2 className="h-3 w-3 animate-spin text-rose-500" /> Reading text…</>
+                                                : fileText.convertedFor(file) && ' · Converted to a searchable PDF'}
+                                        </p>
                                     </div>
                                     <button
                                         type="button"

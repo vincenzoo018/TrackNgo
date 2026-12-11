@@ -176,6 +176,9 @@ class StoreDocumentRequest extends FormRequest
             // Supporting files uploaded with it, kept as attachments of the same document
             'attachments'           => 'nullable|array|max:' . (self::MAX_FILES - 1),
             'attachments.*'         => 'file|mimes:' . implode(',', self::VIEWABLE_TYPES) . '|max:' . self::APP_MAX_UPLOAD_KB,
+            // The text read from each supporting file in the browser (same order as attachments)
+            'attachments_ocr_text'   => 'nullable|array|max:' . (self::MAX_FILES - 1),
+            'attachments_ocr_text.*' => 'nullable|string',
             'classification'        => 'required|string|max:50',
             'forward_to'            => 'required|exists:departments,department_id',
             'forward_to_user'       => 'nullable|exists:users,id',
@@ -197,6 +200,7 @@ class StoreDocumentRequest extends FormRequest
         if ($this->isPhysical()) {
             $rules['file'] = 'prohibited';
             $rules['attachments'] = 'prohibited';
+            $rules['attachments_ocr_text'] = 'prohibited';
             $rules['ocr_text'] = 'prohibited';
             $rules['paper_contents'] = 'required|string|min:3|max:255';
             $rules['route'] = 'required|array|min:1|max:' . self::MAX_ROUTE_STOPS;

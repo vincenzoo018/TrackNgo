@@ -113,7 +113,7 @@ export default function SystemConfiguration({ documentTypes, categories, holiday
     const toggle = (channel: 'sms' | 'email' | 'new_account_sms_code', on: boolean) => {
         const label = channel === 'sms' ? 'SMS' : 'email';
         const question = channel === 'new_account_sms_code'
-            ? 'Turn off the SMS code for new accounts? New accounts are saved without confirming the mobile number by SMS (the email code is still asked).'
+            ? 'Turn off the SMS code for mobile numbers? New accounts, account edits and My Profile save a mobile number without confirming it by SMS (the email code is still asked).'
             : `Turn off ${label} notifications? Document ${label} notices are not sent until they are turned back on.`;
         if (!on && !window.confirm(question)) {
             return;
@@ -342,7 +342,7 @@ export default function SystemConfiguration({ documentTypes, categories, holiday
                                     onToggle={() => toggle('email', !settings.email_on)}
                                 />
                                 <PowerSwitch
-                                    label="SMS Code for New Accounts"
+                                    label="SMS Code for Mobile Numbers"
                                     on={settings.new_account_sms_code}
                                     note={settings.new_account_sms_code ? undefined : 'Email code only'}
                                     busy={switching}

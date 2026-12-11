@@ -61,8 +61,11 @@ class DocumentEmailNotifier
         $this->afterCommit(function () use ($document, $holder, $returnedBy, $routingSlipId) {
             if ($holder && (int) $holder->id !== (int) $returnedBy->id) {
                 $this->toStaff($holder, $document, self::RETURNED, "return:{$routingSlipId}:user:{$holder->id}", 'Document Returned for Correction', [
-                    "{$this->staffLabel($document)} was returned to you for correction by {$returnedBy->name}.",
-                    'Open it in TrackNGo to see what needs to be corrected, then send it back.',
+                    "{$this->staffLabel($document)} was returned to you for "
+                        . \App\Services\Document\DocumentWorkflowService::returnTypeLabel($document->return_type) . " by {$returnedBy->name}.",
+                    $document->return_type === Document::RETURN_SUPPORTING
+                        ? 'Open it in TrackNGo to see which supporting document is missing, attach it, then send it back.'
+                        : 'Open it in TrackNGo to see the annotated parts to change, correct them, then send it back.',
                 ]);
             }
         });

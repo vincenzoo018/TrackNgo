@@ -10,6 +10,7 @@ import { HolderStatusCard } from '@/components/trackngo/HolderStatusCard';
 import { PaperRouteActions } from '@/components/trackngo/PaperRouteActions';
 import { ResubmitEditsModal } from '@/components/trackngo/ResubmitEditsModal';
 import { ReturnModal } from '@/components/trackngo/ReturnModal';
+import type { ReturnKind } from '@/components/trackngo/ReturnModal';
 import { SignFilesModal } from '@/components/trackngo/SignFilesModal';
 import { SuccessModal } from '@/components/trackngo/SuccessModal';
 import type { DocumentPage } from '@/hooks/use-document-page';
@@ -45,14 +46,16 @@ export function ReturnedActions({ page, isHolder, rerouteLabel }: { page: Docume
                 variant="waiting"
                 title="Returned for Correction"
                 holder={describeHolder(doc, users)}
-                message="Waiting for the missing / corrected files to be uploaded."
+                message={doc.return_type === 'supporting' ? 'Waiting for the missing supporting document.' : doc.return_type === 'content' ? 'Waiting for the annotated corrections.' : 'Waiting for the missing / corrected files to be uploaded.'}
             />
         );
     }
 
-    // Only the files they uploaded can be edited in the system; edits are drafts until resubmitted
-    const editable: any[] = doc.edit_info?.files ?? [];
+    // Only the files they uploaded can be edited in the system; edits are drafts until resubmitted. A return for a
+    // missing supporting document asks for a new file, not for edits
     const drafts: any[] = doc.edit_info?.drafts ?? [];
+    const missingSupporting = doc.return_type === 'supporting';
+    const editable: any[] = missingSupporting && drafts.length === 0 ? [] : (doc.edit_info?.files ?? []);
 
     return (
         <>
@@ -67,7 +70,7 @@ export function ReturnedActions({ page, isHolder, rerouteLabel }: { page: Docume
                 </button>
             )}
             <button type="button" onClick={() => page.setCorrectionModalOpen(true)} className={actionButton.danger}>
-                Upload Correction
+                {missingSupporting ? 'Attach Missing Document' : 'Upload Correction'}
             </button>
             {rerouteLabel && (
                 <button onClick={() => page.setForwardModalOpen(true)} className={actionButton.secondary}>
@@ -205,7 +208,7 @@ type DocumentPageViewProps = {
     actionsTitle: string;
     actions: ReactNode;
     onEndorse: (destType: string, destId: string, rem: string) => void;
-    onReturn: (reason: string) => void;
+    onReturn: (reason: string, type: ReturnKind) => void;
     onConfirm: () => void;
 };
 
@@ -225,6 +228,10 @@ export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, o
     const anchoredComments: AnchoredComment[] = (page.comments || [])
         .filter((c: any) => c.is_anchored && c.quoted_text)
         .map((c: any) => ({ ...c, id: Number(c.id), user_id: Number(c.user_id), attachment_id: c.attachment_id ? Number(c.attachment_id) : null, page_number: c.page_number ? Number(c.page_number) : null, fixed_by: c.fixed_by ? Number(c.fixed_by) : null }));
+    // A content return needs the returner's own open annotations (DocumentWorkflowService::hasOpenAnnotation)
+    const myOpenAnnotations = anchoredComments
+        .filter((c) => String(c.user_id) === me && !c.fixed_at)
+        .map((c) => ({ quoted_text: String(c.quoted_text), comment: String(c.comment ?? '') }));
     const editedFileName = (target: string) => target === 'main'
         ? `Main document: ${mainFileName}`
         : page.attachments.find((a: any) => String(a.attachment_id) === target)?.file_name ?? 'Supporting file';
@@ -260,6 +267,10 @@ export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, o
                 onConfirm={onReturn}
                 identifier={doc.reference_number}
                 returnTo={doc.return_to}
+                annotations={myOpenAnnotations}
+                isPaper={Boolean(doc.is_physical)}
+                error={page.returnError}
+                isLoading={page.isActionLoading}
             />
 
             {confirmState.action === 'route:approve' && doc.route_info?.holder_signs && signFiles.length > 0 ? (

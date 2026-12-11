@@ -305,7 +305,7 @@ class CartMonitoringTest extends TestCase
         $this->post('/documents', ['title' => 'x'])->assertForbidden();
         $this->post("/documents/{$document->document_id}/accept")->assertForbidden();
         $this->post("/documents/{$document->document_id}/endorse", ['destination_type' => 'department', 'destination_id' => 1])->assertForbidden();
-        $this->post("/documents/{$document->document_id}/return", ['reason' => 'x'])->assertForbidden();
+        $this->post("/documents/{$document->document_id}/return", ['reason' => 'x', 'return_type' => 'supporting'])->assertForbidden();
         $this->post("/documents/{$document->document_id}/comments", ['comment' => 'x'])->assertForbidden();
         $this->post("/documents/{$document->document_id}/archive")->assertForbidden();
 
@@ -352,7 +352,7 @@ class CartMonitoringTest extends TestCase
             ->component('cart/search/Index')
             ->where('selected.id', $document->document_id));
 
-        foreach (['processing', 'delayed', 'escalations', 'departments', 'processing_time', 'compliance'] as $report) {
+        foreach (['processing', 'delayed', 'escalations', 'departments', 'processing_time', 'compliance', 'routed', 'signed', 'reviewed', 'ongoing'] as $report) {
             $this->get("/cart/reports?report={$report}")->assertOk()->assertInertia(fn (AssertableInertia $page) => $page
                 ->component('cart/reports/Index')
                 ->where('filters.report', $report)

@@ -547,6 +547,7 @@ export default function UserAccounts({ dbUsers = [], dbDepartments = [], dbRoles
                     departments={dbDepartments}
                     roles={dbRoles}
                     isHr={isHr}
+                    smsCodeRequired={newAccountSmsCode}
                 />
             )}
 
@@ -966,12 +967,15 @@ function EditUserModal({
     departments,
     roles,
     isHr = false,
+    smsCodeRequired,
 }: {
     user: UserItem;
     onClose: () => void;
     departments: DepartmentItem[];
     roles: RoleItem[];
     isHr?: boolean;
+    /** false: a changed mobile number is saved without its SMS code (System Configuration switch off) */
+    smsCodeRequired: boolean;
 }) {
     const { data, setData, put, processing, errors, setError, clearErrors } = useForm({
         first_name: user.first_name || '',
@@ -1002,7 +1006,7 @@ function EditUserModal({
         e.preventDefault();
         const unverified = {
             ...(needsVerification('email', data.email, user.email, verified) ? { email: VERIFY_FIRST.email } : {}),
-            ...(needsVerification('mobile', data.mobile_number, user.mobile_number, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
+            ...(smsCodeRequired && needsVerification('mobile', data.mobile_number, user.mobile_number, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
         };
         if (Object.keys(unverified).length > 0) {
             setError(unverified);
@@ -1047,7 +1051,7 @@ function EditUserModal({
                 lockedRoleName={isHr ? (user.role?.role_name || 'Assigned Role') : undefined}
                 pinMode={isOwnAccount ? 'hidden' : 'reset'}
                 hasPin={Boolean(user.has_document_pin)}
-                verification={{ verified, onVerified: markVerified, savedEmail: user.email, savedMobile: user.mobile_number, userId: user.id }}
+                verification={{ verified, onVerified: markVerified, savedEmail: user.email, savedMobile: user.mobile_number, userId: user.id, mobileCodeRequired: smsCodeRequired }}
                 copy={{
                     nameDescription: "Update the employee's official name.",
                     credentialsDescription: 'Official email and security credentials. Leave password blank to retain current.',

@@ -14,9 +14,11 @@ type Props = {
     dbRoles: any[];
     /** Registered signature (PNG data URL); stamped on documents this employee approves as a signatory */
     currentSignature?: string | null;
+    /** false: a changed mobile number is saved without its SMS code (System Configuration switch off) */
+    newAccountSmsCode?: boolean;
 };
 
-export default function Edit({ dbEmployee, dbDepartments, dbRoles, currentSignature = null }: Props) {
+export default function Edit({ dbEmployee, dbDepartments, dbRoles, currentSignature = null, newAccountSmsCode = true }: Props) {
     const signaturePadRef = useRef<any>(null);
     const [replacingSignature, setReplacingSignature] = useState(!currentSignature);
 
@@ -68,7 +70,7 @@ export default function Edit({ dbEmployee, dbDepartments, dbRoles, currentSignat
             found.email = VERIFY_FIRST.email;
         }
 
-        if (!found.mobile_number && needsVerification('mobile', data.mobile_number, dbEmployee.mobile_number, verified)) {
+        if (newAccountSmsCode && !found.mobile_number && needsVerification('mobile', data.mobile_number, dbEmployee.mobile_number, verified)) {
             found.mobile_number = VERIFY_FIRST.mobile;
         }
 
@@ -154,6 +156,7 @@ export default function Edit({ dbEmployee, dbDepartments, dbRoles, currentSignat
                             savedEmail: dbEmployee.email,
                             savedMobile: dbEmployee.mobile_number,
                             userId: dbEmployee.id,
+                            mobileCodeRequired: newAccountSmsCode,
                         }}
                     />
 

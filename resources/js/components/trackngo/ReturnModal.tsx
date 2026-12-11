@@ -1,19 +1,72 @@
-import { cn } from '@/lib/utils';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, FilePlus2, Highlighter } from 'lucide-react';
 import { useState } from 'react';
+import { cn } from '@/lib/utils';
 import { BaseModal } from './BaseModal';
+
+/** Why a document goes back: 'content' (what the returner annotated) or 'supporting' (a supporting document is missing) */
+export type ReturnKind = 'content' | 'supporting';
+
+/** One of the returner's own open anchored comments */
+export type ReturnAnnotation = { quoted_text: string; comment: string };
 
 type ReturnModalProps = {
     open: boolean;
     onClose: () => void;
-    onConfirm: (reason: string) => void;
+    onConfirm: (reason: string, type: ReturnKind) => void;
     identifier?: string;
     /** The uploader: every return goes back to them (DocumentWorkflowService::uploaderFor) */
     returnTo?: { name: string; is_you: boolean } | null;
+    /** The returner's open (not Fixed) anchored comments: a content return needs at least one */
+    annotations?: ReturnAnnotation[];
+    /** Paper-only: nothing to annotate, the content is corrected on paper */
+    isPaper?: boolean;
+    error?: string;
+    isLoading?: boolean;
 };
 
-export function ReturnModal({ open, onClose, onConfirm, identifier, returnTo }: ReturnModalProps) {
+export function ReturnModal({ open, onClose, onConfirm, identifier, returnTo, annotations = [], isPaper = false, error, isLoading = false }: ReturnModalProps) {
     const [reason, setReason] = useState('');
+    const [type, setType] = useState<ReturnKind | null>(null);
+    const canReturnContent = isPaper || annotations.length > 0;
+
+    // Opened again: start over; content is preselected once there is something annotated
+    const [wasOpen, setWasOpen] = useState(open);
+
+    if (open !== wasOpen) {
+        setWasOpen(open);
+
+        if (open) {
+            setReason('');
+            setType(canReturnContent && !isPaper ? 'content' : null);
+        }
+    }
+
+    const ready = Boolean(type) && reason.trim() !== '' && (type !== 'content' || canReturnContent) && !isLoading;
+
+    const choice = (value: ReturnKind, title: string, detail: string, Icon: typeof Highlighter, disabled = false) => (
+        <button
+            type="button"
+            role="radio"
+            aria-checked={type === value}
+            disabled={disabled}
+            onClick={() => setType(value)}
+            className={cn(
+                'flex items-start gap-3 rounded-xl border p-3 text-left transition-colors',
+                type === value ? 'border-orange-500 bg-orange-50 ring-1 ring-orange-500' : 'border-slate-200 bg-white hover:border-slate-300',
+                disabled && 'cursor-not-allowed opacity-55 hover:border-slate-200',
+            )}
+        >
+            <span className={cn('mt-0.5 rounded-lg p-1.5', type === value ? 'bg-orange-100 text-orange-700' : 'bg-slate-100 text-slate-500')}>
+                <Icon className="h-4 w-4" />
+            </span>
+            <span className="min-w-0">
+                <span className="block text-sm font-semibold text-slate-900">{title}</span>
+                <span className="mt-0.5 block text-xs text-slate-500">{detail}</span>
+            </span>
+        </button>
+    );
+
+    const annotationCount = `${annotations.length} annotation${annotations.length === 1 ? '' : 's'} by you`;
 
     return (
         <BaseModal
@@ -21,7 +74,7 @@ export function ReturnModal({ open, onClose, onConfirm, identifier, returnTo }: 
             onClose={onClose}
             title="Return Document"
             identifier={identifier}
-            description="Provide a reason for returning this document."
+            description="Choose why it goes back to the uploader."
             icon={<AlertCircle className="h-5 w-5" />}
             maxWidth="max-w-lg"
             headerClassName="bg-orange-50 rounded-t-2xl"
@@ -35,38 +88,66 @@ export function ReturnModal({ open, onClose, onConfirm, identifier, returnTo }: 
                         Cancel
                     </button>
                     <button
-                        onClick={() => reason.trim() && onConfirm(reason)}
-                        disabled={!reason.trim()}
+                        onClick={() => ready && type && onConfirm(reason.trim(), type)}
+                        disabled={!ready}
                         className={cn(
-                            "flex items-center gap-2 rounded-lg px-6 py-2.5 text-sm font-medium text-white transition-all",
-                            reason.trim() 
-                                ? "bg-orange-600 hover:bg-orange-700 shadow-md shadow-orange-600/25"
-                                : "bg-slate-300 cursor-not-allowed"
+                            'flex items-center gap-2 rounded-lg px-6 py-2.5 text-sm font-medium text-white transition-all',
+                            ready ? 'bg-orange-600 shadow-md shadow-orange-600/25 hover:bg-orange-700' : 'cursor-not-allowed bg-slate-300',
                         )}
                     >
-                        Confirm Return
+                        {isLoading ? 'Returning…' : 'Confirm Return'}
                     </button>
                 </>
             }
         >
-            <div className="space-y-6">
+            <div className="space-y-5">
                 {returnTo && (
                     <p className="text-sm text-slate-600">
                         Returns to <span className="font-semibold text-slate-900">{returnTo.is_you ? 'you' : returnTo.name}</span> (uploader)
                     </p>
                 )}
+
                 <div>
-                    <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                    <p className="mb-1.5 text-sm font-medium text-slate-700">
                         Reason for Return <span className="text-red-500">*</span>
+                    </p>
+                    <div role="radiogroup" aria-label="Reason for return" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {choice(
+                            'content',
+                            'Content correction',
+                            isPaper ? 'Corrected on paper' : canReturnContent ? annotationCount : 'Annotate the document first',
+                            Highlighter,
+                            !canReturnContent,
+                        )}
+                        {choice('supporting', 'Missing supporting document', 'The uploader attaches it', FilePlus2)}
+                    </div>
+                </div>
+
+                {type === 'content' && annotations.length > 0 && (
+                    <ul className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                        {annotations.map((a, i) => (
+                            <li key={i} className="truncate text-xs text-slate-600">
+                                <span className="font-medium text-slate-800">“{a.quoted_text}”</span> — {a.comment}
+                            </li>
+                        ))}
+                    </ul>
+                )}
+
+                <div>
+                    <label htmlFor="return-remarks" className="mb-1.5 block text-sm font-medium text-slate-700">
+                        Remarks <span className="text-red-500">*</span>
                     </label>
                     <textarea
+                        id="return-remarks"
                         value={reason}
                         onChange={(e) => setReason(e.target.value)}
-                        placeholder="State the missing requirements or corrections needed..."
-                        rows={5}
+                        placeholder={type === 'supporting' ? 'Which supporting document is missing?' : 'Summarize the corrections needed...'}
+                        rows={4}
                         className="w-full rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500"
                     />
                 </div>
+
+                {error && <p className="text-sm text-red-600">{error}</p>}
             </div>
         </BaseModal>
     );

@@ -61,6 +61,8 @@ class Document extends Model
         'destination_department_id',
         'destination_user_id',
         'return_reason',
+        // Why it was returned: self::RETURN_CONTENT or self::RETURN_SUPPORTING (null once resubmitted)
+        'return_type',
         'requires_signature',
         'route_based',
         'signed_file_path',
@@ -103,6 +105,14 @@ class Document extends Model
 
     /** Status of a document approved and waiting at Receiving for release to the applicant */
     public const STATUS_APPROVED = 'approved';
+
+    /** Returned to change the content: only after the returner annotated the file (an open anchored comment) */
+    public const RETURN_CONTENT = 'content';
+
+    /** Returned because a supporting document is missing: the correction must attach one */
+    public const RETURN_SUPPORTING = 'supporting';
+
+    public const RETURN_TYPES = [self::RETURN_CONTENT, self::RETURN_SUPPORTING];
 
     protected static function booted(): void
     {

@@ -333,13 +333,14 @@ class EmailNotificationTest extends TestCase
     {
         $doc = $this->internalDocument();
 
-        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Fix the amounts in item 4'])->assertSessionHasNoErrors();
+        $this->annotate($doc, $this->mayor);
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Fix the amounts in item 4', 'return_type' => 'content'])->assertSessionHasNoErrors();
 
         $email = EmailNotification::sole();
         $this->assertSame([DocumentEmailNotifier::RETURNED, $this->handler->id, 'sent'], [$email->notification_type, $email->user_id, $email->status]);
         $message = $this->sent('ricardo@example.test')->sole();
         $this->assertSame('TrackNGo: Document Returned for Correction — CEO-2026-0900', $message->getOriginalMessage()->getSubject());
-        $this->assertStringContainsString('returned to you for correction by Michelle Tester', $this->text($message));
+        $this->assertStringContainsString('returned to you for content correction by Michelle Tester', $this->text($message));
         $this->assertStringNotContainsString('Fix the amounts', $this->html($message) . $this->text($message));
     }
 

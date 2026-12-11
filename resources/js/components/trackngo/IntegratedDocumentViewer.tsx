@@ -396,7 +396,11 @@ export default function IntegratedDocumentViewer({
     const highlightKey = highlights.join('\u0000');
     const highlightList = useMemo(() => (highlightKey ? highlightKey.split('\u0000') : []), [highlightKey]);
     const url = fileUrl ?? pdfUrl ?? null;
-    const kind = detectFileKind(url);
+    const sourceKind = detectFileKind(url);
+    // A photo is shown as a one-page document, with the same tools as a PDF (pages, Text Select, Area OCR); one still
+    // waiting for signatures keeps the picture view, with the band below it where they go
+    const photoPage = sourceKind === 'image' && signatureBlocks.length === 0;
+    const kind: FileKind = photoPage ? 'pdf' : sourceKind;
     const isPdf = kind === 'pdf';
     const canZoom = kind === 'pdf' || kind === 'image' || kind === 'docx';
     // A photo is signed on a band below the picture (as its signed copy is), never over it
@@ -404,6 +408,9 @@ export default function IntegratedDocumentViewer({
         () => (kind === 'image' && signatureBlocks.length > 0 ? photoSignatureBand(signatureBlocks) : null),
         [kind, signatureBlocks],
     );
+    // The photo's one-page PDF (built in the browser, for viewing only), for the photo it was made from
+    const [photoPdf, setPhotoPdf] = useState<{ url: string; pdfUrl: string } | null>(null);
+    const pdfSource = photoPage ? (photoPdf && photoPdf.url === url ? photoPdf.pdfUrl : null) : url;
     // Text read by "Scan Text" for this file replaces the stored text until the page reloads
     const [scannedText, setScannedText] = useState<{ url: string; text: string } | null>(null);
     const ocrText = scannedText && scannedText.url === url ? scannedText.text : storedOcrText;
@@ -527,15 +534,57 @@ export default function IntegratedDocumentViewer({
     }, [jumpToEndKey, loadedCurrent, isPdf, kind, pageNumber, numPages]);
 
 
+    // A photo becomes a one-page PDF to show (the stored file is not changed)
+    useEffect(() => {
+        if (!photoPage || !url || isConfidential) {
+            return;
+        }
+
+        let cancelled = false;
+        let made: string | null = null;
+        (async () => {
+            try {
+                const res = await fetch(url);
+
+                if (!res.ok) {
+                    throw new Error(res.status === 404 ? 'The image is missing from storage.' : `The image could not be downloaded (HTTP ${res.status}).`);
+                }
+
+                const { photoPagePdf } = await import('@/lib/photo-page');
+                const bytes = await photoPagePdf(await res.blob());
+
+                if (cancelled) {
+                    return;
+                }
+
+                made = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
+                setPhotoPdf({ url, pdfUrl: made });
+            } catch (err: any) {
+                if (!cancelled) {
+                    console.warn('Photo preview notice:', err);
+                    markLoaded(url, err?.message?.startsWith('The image') ? err.message : 'The image is missing from storage or could not be loaded.');
+                }
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+
+            if (made) {
+                URL.revokeObjectURL(made);
+            }
+        };
+    }, [photoPage, url, isConfidential]);
+
     // Load PDF Document
     useEffect(() => {
-        if (!isPdf || !url || isConfidential) {
+        if (!isPdf || !url || !pdfSource || isConfidential) {
             return;
         }
 
         let isMounted = true;
         const loadingTask = pdfjsLib.getDocument({
-            url,
+            url: pdfSource,
             cMapUrl: `${PDFJS_ASSETS}/cmaps/`,
             cMapPacked: true,
             standardFontDataUrl: `${PDFJS_ASSETS}/standard_fonts/`,
@@ -559,7 +608,7 @@ export default function IntegratedDocumentViewer({
                 console.warn('PDF.js load notice:', err);
                 markLoaded(url, err?.status === 404 || err?.name === 'MissingPDFException'
                     ? 'The file is missing from storage.'
-                    : 'The PDF could not be opened in the browser.');
+                    : photoPage ? 'The image could not be shown in the browser.' : 'The PDF could not be opened in the browser.');
             });
 
         return () => {
@@ -567,7 +616,7 @@ export default function IntegratedDocumentViewer({
             pdfDocRef.current = null;
             loadingTask.destroy();
         };
-    }, [isPdf, url, isConfidential]);
+    }, [isPdf, url, pdfSource, photoPage, isConfidential]);
 
     // Render DOCX files to HTML in the browser (docx-preview is loaded only when needed)
     useEffect(() => {
@@ -769,7 +818,8 @@ export default function IntegratedDocumentViewer({
     const docxMarksRef = useRef<HTMLElement[]>([]);
     // A passage opened from a comment that knows its page: the search starts at the match on that page
     const preferPageRef = useRef<number | null>(null);
-    const searchTarget: 'pdf' | 'docx' | 'ocr' | null = viewMode === 'text' || kind === 'image'
+    // (a photo shown as a page has no text layer: its text is the OCR text)
+    const searchTarget: 'pdf' | 'docx' | 'ocr' | null = viewMode === 'text' || sourceKind === 'image'
         ? (hasOcrText ? 'ocr' : null)
         : kind === 'pdf' ? 'pdf' : kind === 'docx' ? 'docx' : null;
     const activeQuery = searchOpen ? searchQuery.trim() : '';

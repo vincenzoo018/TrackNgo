@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Head, router } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
 import { StatCard } from '@/components/trackngo/StatCard';
 import { PendingOrdinancesPanel } from '@/components/trackngo/CompliancePanels';
@@ -10,9 +10,6 @@ import {
     Clock,
     RotateCcw,
     AlertTriangle,
-    Building2,
-    ChevronDown,
-    Filter,
 } from 'lucide-react';
 import {
     Chart as ChartJS,
@@ -28,6 +25,8 @@ import {
     Filler,
 } from 'chart.js';
 import { Bar, Doughnut, Line } from 'react-chartjs-2';
+import { ReportFilters, filterQuery } from '@/components/trackngo/ReportFilters';
+import type { FilterOption, ReportFilterValues } from '@/components/trackngo/ReportFilters';
 
 // Register required Chart.js modules
 ChartJS.register(
@@ -101,11 +100,12 @@ export interface DashboardProps {
     userRoleName?: string;
     userName?: string;
     userDepartment?: string;
-    filters?: {
-        range: string;
-        department: string;
-    };
+    filters?: ReportFilterValues;
     departments?: DepartmentOption[];
+    documentTypes?: FilterOption[];
+    statusOptions?: FilterOption[];
+    /** Routed / signed / reviewed by the viewer (anyone's for the Admin) and ongoing: tabs of the Reports table */
+    activity?: { all: number; routed: number; signed: number; reviewed: number; ongoing: number };
     /** Mayor / Acting Mayor: ordinances and resolutions to sign or veto (LGC Sec. 54) */
     pendingOrdinances?: PendingOrdinance[];
 }
@@ -137,23 +137,24 @@ export default function UnifiedDashboard({
     userRoleName = 'User',
     userName = 'User',
     userDepartment = 'LGU Mati',
-    filters = { range: 'all', department: 'all' },
+    filters = { range: 'all', department: 'all', from: null, to: null, type: null, status: null },
     departments = [],
+    documentTypes = [],
+    statusOptions = [],
+    activity = { all: 0, routed: 0, signed: 0, reviewed: 0, ongoing: 0 },
     pendingOrdinances,
 }: DashboardProps) {
-    const [selectedRange, setSelectedRange] = useState(filters.range || 'all');
-    const [selectedDept, setSelectedDept] = useState(filters.department || 'all');
-
-    // Handle filter application
-    const applyFilters = (newRange: string, newDept: string) => {
-        setSelectedRange(newRange);
-        setSelectedDept(newDept);
-        router.get(
-            window.location.pathname,
-            { range: newRange, department: newDept },
-            { preserveState: true, preserveScroll: true }
-        );
+    const applyFilters = (query: Record<string, string>) => {
+        router.get(window.location.pathname, query, { preserveState: true, preserveScroll: true, replace: true });
     };
+
+    // Each opens that tab of the Reports table with the same filters
+    const activityLinks = (['routed', 'signed', 'reviewed', 'ongoing'] as const).map((tab) => ({
+        tab,
+        label: { routed: 'Routed', signed: 'Signed', reviewed: 'Reviewed', ongoing: 'Ongoing' }[tab],
+        count: activity[tab],
+        href: `/${currentRole}/reports?${new URLSearchParams({ ...filterQuery(filters), list: tab }).toString()}#documents`,
+    }));
 
     // Calculate total weekly volume & peak day
     const { totalWeeklyVolume, peakDay } = useMemo(() => {
@@ -467,47 +468,16 @@ export default function UnifiedDashboard({
                         <h1 className="text-[20px] font-bold text-[var(--tng-slate-900)]">Dashboard</h1>
                         <p className="mt-0.5 text-sm text-[var(--tng-slate-500)]">{isFullAccess ? 'All offices' : userDepartment}</p>
                     </div>
-
-                    {/* Filter Controls */}
-                    <div className="flex flex-wrap items-center gap-2.5">
-                        {/* Date Range Dropdown */}
-                        <div className="relative inline-flex items-center">
-                            <Filter className="absolute left-3 h-4 w-4 text-[var(--tng-slate-400)] pointer-events-none" />
-                            <select
-                                value={selectedRange}
-                                onChange={(e) => applyFilters(e.target.value, selectedDept)}
-                                className="h-9 rounded-lg border border-[var(--tng-slate-200)] bg-white pl-9 pr-8 text-xs font-medium text-[var(--tng-slate-700)] hover:border-[var(--tng-slate-300)] focus:border-[var(--tng-blue-500)] focus:ring-1 focus:ring-[var(--tng-blue-500)] transition-colors cursor-pointer appearance-none shadow-2xs"
-                            >
-                                <option value="all">All Time</option>
-                                <option value="today">Today</option>
-                                <option value="7days">Past 7 Days</option>
-                                <option value="30days">Past 30 Days</option>
-                                <option value="this_month">This Month</option>
-                            </select>
-                            <ChevronDown className="absolute right-2.5 h-3.5 w-3.5 text-[var(--tng-slate-400)] pointer-events-none" />
-                        </div>
-
-                        {/* Department Filter (Admin & Cart oversight) */}
-                        {isFullAccess && (
-                            <div className="relative inline-flex items-center">
-                                <Building2 className="absolute left-3 h-4 w-4 text-[var(--tng-slate-400)] pointer-events-none" />
-                                <select
-                                    value={selectedDept}
-                                    onChange={(e) => applyFilters(selectedRange, e.target.value)}
-                                    className="h-9 max-w-[200px] rounded-lg border border-[var(--tng-slate-200)] bg-white pl-9 pr-8 text-xs font-medium text-[var(--tng-slate-700)] hover:border-[var(--tng-slate-300)] focus:border-[var(--tng-blue-500)] focus:ring-1 focus:ring-[var(--tng-blue-500)] transition-colors cursor-pointer appearance-none truncate shadow-2xs"
-                                >
-                                    <option value="all">All Departments</option>
-                                    {departments.map((d) => (
-                                        <option key={d.id} value={d.id}>
-                                            {d.name}
-                                        </option>
-                                    ))}
-                                </select>
-                                <ChevronDown className="absolute right-2.5 h-3.5 w-3.5 text-[var(--tng-slate-400)] pointer-events-none" />
-                            </div>
-                        )}
-                    </div>
                 </div>
+
+                <ReportFilters
+                    filters={filters}
+                    documentTypes={documentTypes}
+                    statusOptions={statusOptions}
+                    departments={departments}
+                    isFullAccess={isFullAccess}
+                    onApply={applyFilters}
+                />
 
                 {/* ── KPI cards; Overdue turns red (instead of a banner) while documents are past their ARTA deadline ── */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 shrink-0">
@@ -524,6 +494,21 @@ export default function UnifiedDashboard({
                         href={kpiLinks.overdue}
                     />
                 </div>
+
+                {/* Routed / Signed / Reviewed / Ongoing: open the Reports table on that tab */}
+                <nav aria-label="Document activity" className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--tng-slate-200)] bg-white px-3 py-2 shadow-xs">
+                    <span className="mr-1 px-1 text-[13px] font-medium text-slate-500">Activity</span>
+                    {activityLinks.map((item) => (
+                        <Link
+                            key={item.tab}
+                            href={item.href}
+                            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[13px] font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-[#0066cc]"
+                        >
+                            {item.label}
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[12px] font-semibold text-slate-800">{item.count}</span>
+                        </Link>
+                    ))}
+                </nav>
 
                 {/* ── LEGAL DEADLINES: the Mayor's ordinances to sign or veto ── */}
                 {pendingOrdinances && <PendingOrdinancesPanel items={pendingOrdinances} role={currentRole} />}

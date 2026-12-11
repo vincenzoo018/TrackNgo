@@ -38,6 +38,8 @@ class ProfileController extends Controller
                 'is_set'     => (bool) $user->document_pin,
                 'updated_at' => $user->document_pin_updated_at?->toIso8601String(),
             ],
+            // Whether a changed mobile number asks for its SMS code (System Configuration switch)
+            'newAccountSmsCode' => \App\Models\SystemSetting::newAccountSmsCodeOn(),
         ]);
     }
 

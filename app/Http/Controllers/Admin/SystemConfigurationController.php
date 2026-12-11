@@ -49,17 +49,17 @@ class SystemConfigurationController extends Controller
                 // The .env master switches: while these keep a channel in simulation, the power switch alone sends nothing
                 'sms_simulating'    => app(SmsService::class)->simulating(),
                 'email_configured'  => app(EmailService::class)->configured(),
-                // New accounts' mobile number confirmed with an SMS code (off until the Semaphore sender name is approved)
+                // A new or changed mobile number confirmed with an SMS code (off until the Semaphore sender name is approved)
                 'new_account_sms_code' => SystemSetting::newAccountSmsCodeOn(),
             ],
         ]);
     }
 
-    /** Power switches: document SMS / email notifications, and the SMS code for new accounts' mobile numbers */
+    /** Power switches: document SMS / email notifications, and the SMS code for new or changed mobile numbers */
     private const SWITCHES = [
         'sms'                  => [SystemSetting::SMS_NOTIFICATIONS, 'SMS notifications', 'SMS Notifications'],
         'email'                => [SystemSetting::EMAIL_NOTIFICATIONS, 'Email notifications', 'Email Notifications'],
-        'new_account_sms_code' => [SystemSetting::NEW_ACCOUNT_SMS_CODE, 'The SMS code for new accounts', 'New Account SMS Code'],
+        'new_account_sms_code' => [SystemSetting::NEW_ACCOUNT_SMS_CODE, 'The SMS code for mobile numbers', 'Mobile Number SMS Code'],
     ];
 
     public function toggleNotifications(Request $request): RedirectResponse

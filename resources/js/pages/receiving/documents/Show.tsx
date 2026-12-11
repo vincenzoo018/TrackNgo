@@ -184,7 +184,7 @@ export default function ReceivingDocumentShow(props: DocumentPageProps) {
                 actionsTitle="Core Actions"
                 actions={renderActions()}
                 onEndorse={handleEndorse}
-                onReturn={(reason) => page.postReturn(reason)}
+                onReturn={(reason, type) => page.postReturn(reason, type)}
                 onConfirm={handleConfirmAction}
             />
         </TrackngoLayout>
