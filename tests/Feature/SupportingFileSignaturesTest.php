@@ -233,7 +233,8 @@ class SupportingFileSignaturesTest extends TestCase
 
         // Returned to the clerk, who uploads Version 2: everyone signs again, the budget's stamped copy is cleared
         $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number'])->assertSessionHasNoErrors();
+        $this->annotate($doc);
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $this->actingAs($this->clerk)->postJson("/documents/{$doc->document_id}/revisions", [
             'file' => UploadedFile::fake()->createWithContent('permit-v2.pdf', '%PDF-1.4 corrected'), 'reason' => 'Corrected the lot number',
         ])->assertOk();
@@ -260,7 +261,7 @@ class SupportingFileSignaturesTest extends TestCase
 
         // The Mayor returns it for a missing file; the clerk attaches it without changing the main document
         $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the site plan'])->assertSessionHasNoErrors();
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the site plan', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
         $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/resubmit", [
             'files' => [UploadedFile::fake()->createWithContent('site-plan.pdf', '%PDF-1.4 site plan')],
         ])->assertSessionHasNoErrors();

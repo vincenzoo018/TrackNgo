@@ -22,10 +22,9 @@ class SystemSetting extends Model
     public const AUTO_RELEASE_DAYS = 'auto_release_working_days';
 
     /**
-     * Whether a NEW account's mobile number must be confirmed with an SMS code before it is saved (its email always
-     * is). Off by default since Dec 2026: Semaphore sends nothing until the sender name is approved, so account
-     * creation could not be demonstrated; the Administrator turns it on once the name is approved. Edits and My
-     * Profile always need the code for a changed number.
+     * Whether a new or changed mobile number (Add User / Add Employee, account edits, My Profile) must be confirmed
+     * with an SMS code before it is saved (an email always is). Off by default since Dec 2026: Semaphore sends
+     * nothing until the sender name is approved; the Administrator turns it on once the name is approved.
      */
     public const NEW_ACCOUNT_SMS_CODE = 'new_account_sms_code_on';
 

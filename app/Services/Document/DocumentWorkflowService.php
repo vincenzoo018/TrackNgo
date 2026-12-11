@@ -693,12 +693,25 @@ class DocumentWorkflowService
      * (kept as previously_approved_at) so everyone who approved it checks the correction again, in route order;
      * a signer signs again only if the main file changes. When the uploader holds it themselves (the Receiving
      * Clerk at release), it stays with them for correction.
+     *
+     * $type says why: Document::RETURN_CONTENT needs at least one open (not Fixed) anchored comment by the person
+     * returning it, so the uploader sees exactly what to change (paper-only documents have no file to annotate);
+     * Document::RETURN_SUPPORTING means a supporting document is missing, and the correction must attach one.
      */
-    public function returnDocument(Document $document, string $reason, User $actor, ?string $ip = null): Document
+    public function returnDocument(Document $document, string $reason, User $actor, ?string $ip = null, ?string $type = null): Document
     {
         if (strtolower((string) $document->status) === 'returned') {
             throw ValidationException::withMessages(['reason' => 'This document is already returned for correction.']);
         }
+        if (!in_array($type, Document::RETURN_TYPES, true)) {
+            throw ValidationException::withMessages(['return_type' => 'Choose why the document is returned.']);
+        }
+        if ($type === Document::RETURN_CONTENT && !$document->is_physical && !self::hasOpenAnnotation($document, $actor)) {
+            throw ValidationException::withMessages([
+                'return_type' => 'Annotate the parts to change first: select the text in the document and add an anchored comment.',
+            ]);
+        }
+        $typeLabel = self::returnTypeLabel($type);
         $uploader = $this->uploaderFor($document);
         if (!$uploader) {
             throw ValidationException::withMessages(['reason' => 'The person who uploaded this document could not be found, so it cannot be returned.']);
@@ -714,7 +727,7 @@ class DocumentWorkflowService
         $targetHolder = $delivery['holder'] ?? $uploader;
         $targetDeptId = $delivery['columns']['current_holder_department_id'];
 
-        $returnSlip = DB::transaction(function () use ($document, $reason, $actor, $ip, $uploader, $actingFor, $selfReturn, $fromDeptId, $delivery, $targetHolder, $targetDeptId) {
+        $returnSlip = DB::transaction(function () use ($document, $reason, $type, $typeLabel, $actor, $ip, $uploader, $actingFor, $selfReturn, $fromDeptId, $delivery, $targetHolder, $targetDeptId) {
             $rechecks = 0;
             if ($document->route_based) {
                 // SET reads the row as it was, so the earlier approval moves into previously_approved_at
@@ -729,6 +742,7 @@ class DocumentWorkflowService
             $document->update([
                 'status'        => 'Returned',
                 'return_reason' => $reason,
+                'return_type'   => $type,
             ] + $delivery['columns']);
 
             $slip = RoutingSlip::create([
@@ -740,7 +754,7 @@ class DocumentWorkflowService
                 'target_department_id' => $targetDeptId,
                 'sender_name'          => $actor->name,
                 'action'               => 'return',
-                'instruction'          => "Returned to the uploader for correction: {$reason}" . $delivery['note'],
+                'instruction'          => "Returned to the uploader for {$typeLabel}: {$reason}" . $delivery['note'],
                 'status'               => 'returned',
                 'date_received'        => now(),
                 'acting_for_user_id'   => $actingFor?->id,
@@ -749,7 +763,7 @@ class DocumentWorkflowService
             $this->auditTrailService->logDocumentAction(
                 document: $document,
                 action: 'Return',
-                description: ($selfReturn ? "Document kept for correction by {$targetHolder->name}" : "Document returned for correction to {$targetHolder->name}")
+                description: ($selfReturn ? "Document kept for {$typeLabel} by {$targetHolder->name}" : "Document returned for {$typeLabel} to {$targetHolder->name}")
                     . ($delivery['columns']['held_for_user_id'] && (int) $targetHolder->id !== (int) $uploader->id ? " (Officer-in-Charge for {$uploader->name})" : '')
                     . ', who uploaded it.'
                     . ($rechecks ? " The {$rechecks} approval(s) given so far are checked again after the correction." : '')
@@ -790,6 +804,22 @@ class DocumentWorkflowService
         }
     }
 
+    /** The person has an anchored comment on the document that the uploader has not marked Fixed */
+    public static function hasOpenAnnotation(Document $document, User $user): bool
+    {
+        return \App\Models\DocumentComment::where('document_id', $document->document_id)
+            ->where('user_id', $user->id)
+            ->where('is_anchored', true)
+            ->whereNull('fixed_at')
+            ->exists();
+    }
+
+    /** "content correction" / "a missing supporting document", as in "returned for …" */
+    public static function returnTypeLabel(?string $type): string
+    {
+        return $type === Document::RETURN_SUPPORTING ? 'a missing supporting document' : 'content correction';
+    }
+
     /**
      * The uploader corrects a returned document: supporting files kept next to the main file, or a corrected main
      * file ($mainFile) stored as a new version while the earlier versions are kept.
@@ -800,7 +830,8 @@ class DocumentWorkflowService
      *
      * @param  \Illuminate\Http\UploadedFile[]  $files
      */
-    public function resubmit(Document $document, array $files, ?string $note, User $actor, ?string $ip = null, ?UploadedFile $mainFile = null, ?string $ocrText = null): Document
+    /** @param  array<int, string|null>  $filesOcrText  the text read from each of $files in the browser (same keys) */
+    public function resubmit(Document $document, array $files, ?string $note, User $actor, ?string $ip = null, ?UploadedFile $mainFile = null, ?string $ocrText = null, array $filesOcrText = []): Document
     {
         if (strtolower((string) $document->status) !== 'returned') {
             throw ValidationException::withMessages(['files' => 'Only a returned document can be corrected and resubmitted.']);
@@ -815,6 +846,10 @@ class DocumentWorkflowService
         $hasDrafts = !$paper && $edits->hasDrafts($document, $actor);
         if (!$paper && !$mainFile && $files === [] && !$hasDrafts) {
             throw ValidationException::withMessages(['files' => 'Attach the corrected file or at least one supporting file, or edit the document first.']);
+        }
+        // Returned for a missing supporting document: the correction brings it
+        if (!$paper && $document->return_type === Document::RETURN_SUPPORTING && $files === []) {
+            throw ValidationException::withMessages(['files' => 'Attach the missing supporting document.']);
         }
         if ($mainFile && $edits->hasMainDraft($document, $actor)) {
             throw ValidationException::withMessages([
@@ -848,7 +883,7 @@ class DocumentWorkflowService
         $storedPaths = [];
 
         try {
-            $delivery = DB::transaction(function () use ($document, $files, $note, $reason, $actor, $ip, $version, $mainFile, $ocrText, $actingFor, $actingAs, $returner, $edits, $hasDrafts, &$storedPaths) {
+            $delivery = DB::transaction(function () use ($document, $files, $filesOcrText, $note, $reason, $actor, $ip, $version, $mainFile, $ocrText, $actingFor, $actingAs, $returner, $edits, $hasDrafts, &$storedPaths) {
                 $fileNames = [];
                 $revision = null;
 
@@ -881,7 +916,7 @@ class DocumentWorkflowService
                     }
                 }
 
-                foreach ($files as $file) {
+                foreach ($files as $index => $file) {
                     $path = $file->store('attachments', Document::FILE_DISK);
                     $storedPaths[] = $path;
                     $fileNames[] = $file->getClientOriginalName();
@@ -893,6 +928,7 @@ class DocumentWorkflowService
                         'file_path'   => $path,
                         'file_size'   => $file->getSize(),
                         'file_type'   => $file->getClientMimeType(),
+                        'ocr_text'    => DocumentAttachment::cleanText($filesOcrText[$index] ?? null),
                         'reason'      => $reason,
                     ]);
                 }
@@ -904,7 +940,7 @@ class DocumentWorkflowService
                     $official = app(DocumentRoute::class)->nextStop($document)?->user;
                     if (!$official) {
                         // Nobody else left on the route: the correction finishes it
-                        $document->update(['return_reason' => null, 'version' => $version]);
+                        $document->update(['return_reason' => null, 'return_type' => null, 'version' => $version]);
                         $this->logResubmitted($document, $fileNames, 'and the route is complete', $note, $actor, $ip);
                         $this->approveAndRouteToReceiving($document, $actor, $ip);
 
@@ -937,6 +973,7 @@ class DocumentWorkflowService
                 $document->update([
                     'status'        => 'Sent',
                     'return_reason' => null,
+                    'return_type'   => null,
                     'version'       => $version,
                 ] + $delivery['columns'] + ($recheck ? [] : [
                     // Fixed flow: back to the returner's acceptance point (Mayor stage 4 → accept 5, internal ≤2, external 1)

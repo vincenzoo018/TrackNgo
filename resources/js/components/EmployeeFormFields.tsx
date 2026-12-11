@@ -11,7 +11,7 @@ export type ContactVerificationProps = {
     savedEmail?: string | null;
     savedMobile?: string | null;
     userId?: number | string | null;
-    /** false: the mobile number needs no SMS code (new accounts while the System Configuration switch is off) */
+    /** false: the mobile number needs no SMS code (the System Configuration switch is off) */
     mobileCodeRequired?: boolean;
 };
 

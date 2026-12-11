@@ -85,7 +85,8 @@ class DocumentEditingTest extends TestCase
         $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
         $this->post("/documents/{$doc->document_id}/approve-next")->assertSessionHasNoErrors();
         $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'The lot number is wrong'])->assertSessionHasNoErrors();
+        $this->annotate($doc);
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'The lot number is wrong', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $this->assertSame(['Returned', $this->clerk->id], [$doc->refresh()->status, $doc->current_holder_id]);
     }
 

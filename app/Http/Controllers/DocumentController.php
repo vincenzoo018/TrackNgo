@@ -120,6 +120,10 @@ class DocumentController extends Controller
             $document->setAttribute('mayor_action_due_date', null);
             $document->setAttribute('is_escalated', false);
         }
+        // Supporting files' text travels once, with dbAttachments (the file list the viewer uses)
+        if ($document->relationLoaded('attachments')) {
+            $document->attachments->makeHidden('ocr_text');
+        }
 
         return Inertia::render($view, [
             'dbDocument'    => $document,
@@ -143,13 +147,15 @@ class DocumentController extends Controller
     }
 
     /**
-     * Save text read from the main document file by OCR in the browser (e.g. "Scan Text" on a document whose
-     * text could not be read at upload). Only people who can open the document may set it.
+     * Save text read from the main document file, or from one of its supporting files (attachment_id), by OCR in
+     * the browser (e.g. "Scan Text" on a file whose text could not be read at upload). Only people who can open the
+     * document may set it.
      */
     public function saveOcrText(Request $request, $id): JsonResponse
     {
         $validated = $request->validate([
-            'ocr_text' => 'required|string|max:4000000',
+            'ocr_text'      => 'required|string|max:4000000',
+            'attachment_id' => 'nullable|integer',
         ]);
 
         $actor = $request->user() ?: auth()->user();
@@ -158,14 +164,21 @@ class DocumentController extends Controller
             return response()->json(['message' => 'This document is confidential. Only its sender and recipients can open it.'], 403);
         }
 
+        // A supporting file of this document (never another document's)
+        $attachment = !empty($validated['attachment_id'])
+            ? \App\Models\DocumentAttachment::where('document_id', $document->document_id)->findOrFail($validated['attachment_id'])
+            : null;
+        $record = $attachment ?? $document;
+
         $text = trim($validated['ocr_text']);
-        if ($text !== trim((string) $document->ocr_text)) {
-            $document->update(['ocr_text' => $text]);
+        if ($text !== trim((string) $record->ocr_text)) {
+            $record->update(['ocr_text' => $text]);
 
             app(AuditTrailServiceInterface::class)->logDocumentAction(
                 document: $document,
                 action: 'OCR Text Updated',
-                description: 'Text read from the document file by OCR (' . number_format(mb_strlen($text)) . ' characters).',
+                description: ($attachment ? "Text read from the supporting file {$attachment->file_name}" : 'Text read from the document file')
+                    . ' by OCR (' . number_format(mb_strlen($text)) . ' characters).',
                 actor: $actor,
                 ipAddress: $request->ip()
             );
@@ -355,7 +368,11 @@ class DocumentController extends Controller
     public function returnDocument(Request $request, $id)
     {
         $request->validate([
-            'reason' => 'required|string',
+            'reason'      => 'required|string|max:2000',
+            // content: change what the reviewer annotated; supporting: a supporting document is missing
+            'return_type' => 'required|in:' . implode(',', \App\Models\Document::RETURN_TYPES),
+        ], [
+            'return_type.required' => 'Choose why the document is returned.',
         ]);
 
         $actor = $request->user() ?: auth()->user();
@@ -431,6 +448,9 @@ class DocumentController extends Controller
                 'files'   => 'required|array|min:1|max:' . StoreDocumentRequest::MAX_FILES,
                 'files.*' => 'file|mimes:' . implode(',', StoreDocumentRequest::VIEWABLE_TYPES) . '|max:' . StoreDocumentRequest::APP_MAX_UPLOAD_KB,
                 'note'    => 'nullable|string|max:500',
+                // The text read from each file in the browser (same order as files)
+                'files_ocr_text'   => 'nullable|array|max:' . StoreDocumentRequest::MAX_FILES,
+                'files_ocr_text.*' => 'nullable|string',
             ], [
                 'files.required'   => 'Attach at least one corrected or missing file.',
                 'files.max'        => 'Attach up to ' . StoreDocumentRequest::MAX_FILES . ' files at a time.',
@@ -446,6 +466,7 @@ class DocumentController extends Controller
             'note'      => $request->input('note'),
             'main_file' => $request->input('mode') === 'version' ? $request->file('main_file') : null,
             'ocr_text'  => $request->input('ocr_text'),
+            'files_ocr_text' => (array) $request->input('files_ocr_text', []),
         ], $actor, $request->ip());
 
         $document->load('currentHolder');
@@ -636,7 +657,8 @@ class DocumentController extends Controller
         $canView = $document->contentsVisibleTo($request->user());
         $comments = $canView ? $this->commentsQuery($id)->get() : [];
         $attachments = $canView
-            ? \App\Models\DocumentAttachment::with(['user.role'])->where('document_id', $id)->orderBy('created_at', 'asc')->get()
+            // (a file's text is not part of the change check: the document page loads it)
+            ? \App\Models\DocumentAttachment::with(['user.role'])->where('document_id', $id)->orderBy('created_at', 'asc')->get()->makeHidden('ocr_text')
             : [];
 
         return response()->json([
@@ -653,6 +675,7 @@ class DocumentController extends Controller
                 'is_internal'                  => (bool) $document->is_internal,
                 'is_escalated'                 => (bool) $document->is_escalated,
                 'return_reason'                => $canView ? $document->return_reason : null,
+                'return_type'                  => $document->return_type,
                 'submitted_by'                 => $document->submitted_by,
                 'submitted_by_name'            => $document->submitter?->name,
                 'department_id'                => $document->department_id,
@@ -671,6 +694,7 @@ class DocumentController extends Controller
             ],
             'status'             => $document->status,
             'return_reason'      => $canView ? $document->return_reason : null,
+            'return_type'        => $document->return_type,
             'current_step_index' => $document->current_step_index,
             'auditTrail'         => $auditTrail,
             'comments'           => $comments,

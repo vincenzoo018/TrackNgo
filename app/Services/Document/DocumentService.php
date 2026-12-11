@@ -82,7 +82,7 @@ class DocumentService implements DocumentServiceInterface
                     $this->revisionService->recordOriginal($document, $file, $path, $actor);
                 }
 
-                foreach ($data['attachments'] ?? [] as $attachment) {
+                foreach ($data['attachments'] ?? [] as $index => $attachment) {
                     $attachmentPath = $attachment->store('attachments', Document::FILE_DISK);
                     $storedPaths[] = $attachmentPath;
                     DocumentAttachment::create([
@@ -92,6 +92,8 @@ class DocumentService implements DocumentServiceInterface
                         'file_path'   => $attachmentPath,
                         'file_size'   => $attachment->getSize(),
                         'file_type'   => $attachment->getClientMimeType(),
+                        // Read in the browser like the main document (a scan or photo arrives as a searchable PDF)
+                        'ocr_text'    => DocumentAttachment::cleanText($data['attachments_ocr_text'][$index] ?? null),
                         'reason'      => 'Supporting file submitted with the document',
                     ]);
                 }
@@ -375,11 +377,12 @@ class DocumentService implements DocumentServiceInterface
             'approveRoute'              => $this->workflowService->approveOnRoute($document, $actor, $ipAddress, $params['remarks'] ?? null),
             'releaseToApplicant'        => $this->workflowService->releaseToApplicant($document, $actor, $ipAddress, $params['remarks'] ?? null),
             'archive'                   => $this->workflowService->archive($document, $actor, $ipAddress),
-            'return'                    => $this->workflowService->returnDocument($document, $params['reason'] ?? '', $actor, $ipAddress),
+            'return'                    => $this->workflowService->returnDocument($document, $params['reason'] ?? '', $actor, $ipAddress, $params['return_type'] ?? null),
             'forward'                   => $this->workflowService->forward($document, $params, $actor, $ipAddress),
             'veto'                      => $this->workflowService->veto($document, $params['reasons'] ?? '', $actor, $ipAddress),
             'resubmit'                  => $this->workflowService->resubmit(
-                $document, $params['files'] ?? [], $params['note'] ?? null, $actor, $ipAddress, $params['main_file'] ?? null, $params['ocr_text'] ?? null
+                $document, $params['files'] ?? [], $params['note'] ?? null, $actor, $ipAddress, $params['main_file'] ?? null, $params['ocr_text'] ?? null,
+                $params['files_ocr_text'] ?? []
             ),
             default                     => throw new \InvalidArgumentException("Unknown workflow action: {$action}"),
         };

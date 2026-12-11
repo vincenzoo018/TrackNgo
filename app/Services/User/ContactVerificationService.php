@@ -154,9 +154,9 @@ class ContactVerificationService
     {
         $errors = [];
         foreach ($this->changed($values, $account) as $channel => $destination) {
-            // A new account's mobile number skips its code while the Administrator's switch is off (no approved
-            // Semaphore sender name yet); its format and network prefix are still validated
-            if ($account === null && $channel === ContactVerification::SMS && !SystemSetting::newAccountSmsCodeOn()) {
+            // A mobile number (new account, account edit or My Profile) skips its code while the Administrator's
+            // switch is off (no approved Semaphore sender name yet); its format, prefix and uniqueness are still validated
+            if ($channel === ContactVerification::SMS && !SystemSetting::newAccountSmsCodeOn()) {
                 continue;
             }
             if (!$this->isVerified($actor, $channel, $destination)) {

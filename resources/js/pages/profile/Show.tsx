@@ -64,6 +64,8 @@ export default function ProfileShow() {
     const { props } = usePage<any>();
     const user = props.user;
     const recentActivity = props.recentActivity || [];
+    // false: a changed mobile number is saved without its SMS code (System Configuration switch off)
+    const smsCodeRequired = props.newAccountSmsCode !== false;
 
     // The server's role key (admin, receiving, department_head, …)
     const userRole = (props.auth?.user?.role ?? 'receiving') as UserRole;
@@ -116,7 +118,7 @@ export default function ProfileShow() {
         e.preventDefault();
         const unverified = {
             ...(needsVerification('email', profileForm.data.email ?? '', user.email, verified) ? { email: VERIFY_FIRST.email } : {}),
-            ...(needsVerification('mobile', profileForm.data.mobile_number, user.mobile_number, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
+            ...(smsCodeRequired && needsVerification('mobile', profileForm.data.mobile_number, user.mobile_number, verified) ? { mobile_number: VERIFY_FIRST.mobile } : {}),
         };
         if (Object.keys(unverified).length > 0) {
             profileForm.setError(unverified);
@@ -302,7 +304,9 @@ export default function ProfileShow() {
                                         />
                                     </div>
                                     {profileForm.errors.mobile_number && <p className={errorClass}>{profileForm.errors.mobile_number}</p>}
-                                    <ContactVerifier channel="mobile" value={profileForm.data.mobile_number} savedValue={user.mobile_number} userId={user.id} verified={verified} onVerified={markVerified} />
+                                    {smsCodeRequired && (
+                                        <ContactVerifier channel="mobile" value={profileForm.data.mobile_number} savedValue={user.mobile_number} userId={user.id} verified={verified} onVerified={markVerified} />
+                                    )}
                                 </div>
                             </div>
 

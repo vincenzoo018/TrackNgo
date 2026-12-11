@@ -3,6 +3,8 @@
 namespace Tests;
 
 use App\Models\ContactVerification;
+use App\Models\Document;
+use App\Models\DocumentComment;
 use App\Models\User;
 use App\Support\EmailAddress;
 use App\Support\PhilippineMobile;
@@ -69,5 +71,20 @@ abstract class TestCase extends BaseTestCase
         }
 
         return $payload;
+    }
+
+    /**
+     * An open anchored comment by $user (default: the signed-in user) on the document: returning a document for
+     * content correction needs one (DocumentWorkflowService::returnDocument).
+     */
+    protected function annotate(Document|int $document, ?User $user = null, string $passage = 'Lot 12'): DocumentComment
+    {
+        return DocumentComment::create([
+            'document_id' => $document instanceof Document ? $document->document_id : $document,
+            'user_id'     => ($user ?? auth()->user())->id,
+            'comment'     => 'Change this',
+            'is_anchored' => true,
+            'quoted_text' => $passage,
+        ]);
     }
 }

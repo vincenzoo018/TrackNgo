@@ -382,7 +382,7 @@ class ArtaComplianceTest extends TestCase
         $this->approve($this->engineer, $doc);
 
         // Back to the clerk who uploaded it, counted on the Mayor's step
-        $this->actingAs($this->budget)->post("/documents/{$doc->document_id}/return", ['reason' => 'Unsigned plan'])->assertSessionHasNoErrors();
+        $this->actingAs($this->budget)->post("/documents/{$doc->document_id}/return", ['reason' => 'Unsigned plan', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
         $this->assertSame([$this->clerk->id, null], [$doc->refresh()->current_holder_id, $doc->held_for_user_id]);
         $this->assertSame([0, 0, 1, 0], array_column(app(DocumentRoute::class)->steps($doc), 'returns'));
 

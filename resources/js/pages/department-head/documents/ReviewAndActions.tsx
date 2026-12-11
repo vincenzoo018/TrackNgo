@@ -132,7 +132,7 @@ export default function DepartmentHeadReviewAndActions(props: DocumentPageProps)
                 actionsTitle="Review Actions"
                 actions={renderActions()}
                 onEndorse={handleEndorse}
-                onReturn={(reason) => page.postReturn(reason)}
+                onReturn={(reason, type) => page.postReturn(reason, type)}
                 onConfirm={handleConfirmAction}
             />
         </TrackngoLayout>

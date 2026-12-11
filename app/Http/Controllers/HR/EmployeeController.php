@@ -155,6 +155,8 @@ class EmployeeController extends Controller
             'dbRoles' => $roles,
             // The registered signature is hidden from user lists; HR sees it here to verify or replace it
             'currentSignature' => $employee->signature ?: null,
+            // Whether a changed mobile number asks for its SMS code (System Configuration switch)
+            'newAccountSmsCode' => SystemSetting::newAccountSmsCodeOn(),
         ]);
     }
 

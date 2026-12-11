@@ -141,7 +141,8 @@ class DocumentRevisionTest extends TestCase
     {
         $doc = $this->fileDocument($this->engineer, $this->mayor);
         $this->approve($this->engineer, $doc); // the engineer signs
-        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong contact number'])->assertSessionHasNoErrors();
+        $this->annotate($doc, $this->mayor);
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong contact number', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $this->assertSame($this->clerk->id, $doc->refresh()->current_holder_id); // back to the uploader
 
         $this->editDetails($this->clerk, $doc, ['title' => 'Another title'])
@@ -158,7 +159,8 @@ class DocumentRevisionTest extends TestCase
     {
         $doc = $this->fileDocument($this->engineer, $this->mayor);
         $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number'])->assertSessionHasNoErrors();
+        $this->annotate($doc);
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $before = $doc->refresh()->only(['status', 'current_holder_id', 'current_step_index', 'tracking_number']);
         $originalPath = $doc->attachment_path;
 
@@ -208,7 +210,8 @@ class DocumentRevisionTest extends TestCase
         $this->assertSame(1, DocumentRevision::where('document_id', $doc->document_id)->count());
 
         // Returned to the clerk who filed it (the client brings a corrected file): now the clerk may
-        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/return", ['reason' => 'Unsigned application form'])->assertSessionHasNoErrors();
+        $this->annotate($doc, $this->engineer);
+        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/return", ['reason' => 'Unsigned application form', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $this->assertSame($this->clerk->id, $doc->refresh()->current_holder_id);
         $this->uploadVersion($this->engineer, $doc)->assertForbidden();
         $this->uploadVersion($this->clerk, $doc)->assertOk();
@@ -226,7 +229,8 @@ class DocumentRevisionTest extends TestCase
         $doc->forceFill(['signed_file_path' => 'documents/signed/v1.pdf', 'signed_copy_signatures' => 1])->save();
 
         $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number'])->assertSessionHasNoErrors();
+        $this->annotate($doc);
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $this->uploadVersion($this->clerk, $doc)->assertOk()
             ->assertJson(['message' => 'Version 2 is now the current file. The signatories sign this version again as it reaches them.']);
 
@@ -270,7 +274,8 @@ class DocumentRevisionTest extends TestCase
         $doc = $this->fileDocument($this->mayor, $this->engineer);
         $this->approve($this->mayor, $doc);
         $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
-        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number'])->assertSessionHasNoErrors();
+        $this->annotate($doc);
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Wrong lot number', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $this->assertSame($this->clerk->id, $doc->refresh()->current_holder_id); // the uploader, not the Mayor
 
         $correction = fn (array $data) => $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/resubmit", $data + [

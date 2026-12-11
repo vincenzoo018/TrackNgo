@@ -200,6 +200,8 @@ class DocumentEditService
                     'file_path'              => $path,
                     'file_size'              => $disk->size($path) ?: null,
                     'file_type'              => mb_substr((string) $disk->mimeType($path), 0, 100) ?: $attachment->file_type,
+                    // The text read from the edited file (none: the earlier version's still describes it best)
+                    'ocr_text'               => $draft->ocr_text ?? $attachment->ocr_text,
                     'reason'                 => mb_substr($reason, 0, 255),
                     'previous_attachment_id' => $attachment->attachment_id,
                     'version_number'         => (int) $attachment->version_number + 1,

@@ -10,13 +10,15 @@ use App\Services\Document\DocumentListQuery;
 use App\Services\Document\DocumentMetrics;
 use App\Services\Document\MayoralActionService;
 use App\Services\Oic\OicService;
+use App\Services\Report\ReportDocumentList;
 use Carbon\Carbon;
 
 class DashboardService implements DashboardServiceInterface
 {
     public function __construct(
         protected DocumentMetrics $metrics,
-        protected DocumentListQuery $lists
+        protected DocumentListQuery $lists,
+        protected ReportDocumentList $documentList
     ) {}
 
     /**
@@ -30,13 +32,12 @@ class DashboardService implements DashboardServiceInterface
         $isFullAccess = $user->hasFullAccess();
         $currentRole = $user->roleSlug();
 
-        // Filter parameters
-        $range = $filters['range'] ?? 'all';
-        $departmentFilter = $filters['department'] ?? 'all';
+        // Filter parameters: filed from – to, document type, status group, department (Admin & CART)
+        $filters = $this->metrics->filters($filters);
 
         // ── 1. Scoped Document Query ─────────────────────────────────────────
         $allScopedDocs = $this->metrics
-            ->scopedQuery($user, ['department', 'type', 'submitter.role', 'currentHolder', 'currentHolderDepartment'], $range, $departmentFilter)
+            ->scopedQuery($user, ['department', 'type', 'submitter.role', 'currentHolder', 'currentHolderDepartment'], $filters)
             ->orderBy('updated_at', 'desc')
             ->get();
         $totalDocs = $allScopedDocs->count();
@@ -134,11 +135,18 @@ class DashboardService implements DashboardServiceInterface
         ];
 
         // ── 4. Clickable Destinations Map ────────────────────────────────────
+        // Documents / Completed / In Progress / Returned open the Reports table with the same filters, so the rows
+        // there are the ones counted here
+        $reportLink = function (array $changes) use ($currentRole, $filters): string {
+            $query = array_filter(array_merge($filters, $changes), fn ($v) => $v !== null && $v !== '' && $v !== 'all');
+
+            return "/{$currentRole}/reports" . ($query ? '?' . http_build_query($query) : '') . '#documents';
+        };
         $kpiLinks = [
-            'total'         => "/{$currentRole}/documents",
-            'completed'     => "/{$currentRole}/archived",
-            'inProgress'    => "/{$currentRole}/documents",
-            'returned'      => "/{$currentRole}/documents",
+            'total'         => $reportLink([]),
+            'completed'     => $reportLink(['status' => 'completed']),
+            'inProgress'    => $reportLink(['status' => 'in_progress']),
+            'returned'      => $reportLink(['status' => 'returned']),
             'slaViolations' => "/{$currentRole}/audit-trail",
             // The Overdue card opens the list's Overdue tab, which counts the same documents. The Receiving Clerk's
             // overdue documents are on the ARTA Timeline page instead (every external document in process; internal
@@ -168,7 +176,9 @@ class DashboardService implements DashboardServiceInterface
             'statusDistribution' => $lifecycleStages,
             // C. Weekly Volume Trends (Days of Week)
             'volumeTrends'       => $this->metrics->weeklyVolume($allScopedDocs),
-            ...$this->metrics->viewerContext($user, $range, $departmentFilter, $allDepartments),
+            // Routed / signed / reviewed by the viewer and ongoing: each opens that tab of the Reports table
+            'activity'           => $this->documentList->counts($user, $filters),
+            ...$this->metrics->viewerContext($user, $filters, $allDepartments),
             ...$this->compliancePanels($user),
         ];
     }

@@ -441,13 +441,13 @@ class InternalRoutingAndSignatureTest extends TestCase
         $this->actingAs($this->mayor)->post("/documents/{$id}/accept")->assertSessionHasNoErrors();
 
         // Mayor returns it: back to the sender who uploaded it, not the recipient who forwarded it
-        $this->post("/documents/{$id}/return", ['reason' => 'Missing budget annex'])->assertSessionHasNoErrors();
+        $this->post("/documents/{$id}/return", ['reason' => 'Missing budget annex', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
         $this->assertSame($this->sender->id, $doc->refresh()->current_holder_id);
         $this->assertSame('Returned', $doc->status);
         $this->assertSame($this->sender->id, $doc->routingSlips()->where('action', 'return')->sole()->to_user_id);
 
         // It is already back where it started
-        $this->actingAs($this->sender)->post("/documents/{$id}/return", ['reason' => 'x'])->assertSessionHasErrors('reason');
+        $this->actingAs($this->sender)->post("/documents/{$id}/return", ['reason' => 'x', 'return_type' => 'supporting'])->assertSessionHasErrors('reason');
 
         // This older fixed-flow document has no route to walk again: the correction goes back to the Mayor
         $this->actingAs($this->sender)->post("/documents/{$id}/resubmit", [

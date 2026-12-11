@@ -343,16 +343,17 @@ export function DocumentDetailView({
     }, [needsSignedCopy, stampKey]);
 
     // "Scan Text" on the main document stores the text it read (fixes documents whose text was not read at upload)
-    const saveOcrText = async (text: string) => {
+    // "Scan Text" keeps what it read: the main document's text, or a supporting file's (attachmentId)
+    const saveOcrText = async (text: string, attachmentId: number | null = null) => {
         try {
             const res = await fetch(`/documents/${doc.document_id}/ocr-text`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...csrfHeaders() },
                 credentials: 'same-origin',
-                body: JSON.stringify({ ocr_text: text }),
+                body: JSON.stringify({ ocr_text: text, attachment_id: attachmentId }),
             });
             if (res.ok) {
-                router.reload({ only: ['dbDocument', 'dbAuditTrail'] });
+                router.reload({ only: [attachmentId ? 'dbAttachments' : 'dbDocument', 'dbAuditTrail'] });
             }
         } catch {
             // The text stays visible in the viewer even if saving failed
@@ -545,19 +546,23 @@ export function DocumentDetailView({
                     {isReturned && (
                         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-5 py-4 sm:px-6">
                             <div>
-                                <p className="text-[14px] font-semibold text-rose-900">Document Returned for Correction by {findReturner(doc)}</p>
+                                <p className="text-[14px] font-semibold text-rose-900">
+                                    {doc.return_type === 'supporting' ? 'Returned for a Missing Supporting Document' : doc.return_type === 'content' ? 'Returned for Content Correction' : 'Document Returned for Correction'} by {findReturner(doc)}
+                                </p>
                                 <p className="mt-0.5 text-[13px] text-rose-800">Reason: {doc.return_reason || 'Missing files or corrections required.'}</p>
                                 {!canCorrect && (
                                     <p className="mt-1 text-[12px] text-rose-700">
                                         {isPaper
                                             ? `Waiting for ${describeHolder(doc, users)} to correct the paper and resend it.`
-                                            : `Waiting for ${describeHolder(doc, users)} to upload the correction.`}
+                                            : doc.return_type === 'supporting'
+                                              ? `Waiting for ${describeHolder(doc, users)} to attach the missing document.`
+                                              : `Waiting for ${describeHolder(doc, users)} to upload the correction.`}
                                     </p>
                                 )}
                             </div>
                             {canCorrect && (
                                 <button type="button" onClick={() => onCorrectionOpenChange(true)} className="rounded-lg bg-rose-600 px-4 py-2 text-[14px] font-medium text-white hover:bg-rose-700">
-                                    Upload Document Correction
+                                    {doc.return_type === 'supporting' ? 'Attach Missing Document' : 'Upload Document Correction'}
                                 </button>
                             )}
                         </div>
@@ -693,7 +698,8 @@ export function DocumentDetailView({
                         <div id="tng-document-viewer" className="p-4 scroll-mt-4">
                             <IntegratedDocumentViewer
                                 fileUrl={activeFile?.url ?? null}
-                                ocrText={!activeFile || activeFile.key === 'main' ? doc.ocr_text : null}
+                                // The shown file's own text: the main document's (its signed copy has the same), or the supporting file's
+                                ocrText={!activeFile || activeFile.key === 'main' || activeFile.key === 'signed' ? doc.ocr_text : activeAttachment?.ocr_text ?? null}
                                 fileName={activeFile && activeFile.key !== 'main' ? activeFile.label : (doc.title || doc.reference_number)}
                                 documentId={doc.document_id}
                                 attachmentId={activeFile?.attachmentId ?? null}
@@ -702,7 +708,10 @@ export function DocumentDetailView({
                                 // (the original is shown with where the signatures go; a signed copy carries them already)
                                 signatureBlocks={signatures.required && activeFile?.key === 'main' && !mainIsSigned && mainKind !== 'other' ? blocks : []}
                                 jumpToEndKey={signatureJump}
-                                onOcrText={activeFile?.key === 'main' && !isHidden ? saveOcrText : undefined}
+                                onOcrText={isHidden ? undefined
+                                    : activeFile?.key === 'main' ? (text) => saveOcrText(text)
+                                    : activeAttachment && activeFile?.key.startsWith('att-') ? (text) => saveOcrText(text, Number(activeAttachment.attachment_id))
+                                    : undefined}
                                 // Page numbers of the main document (or its signed copy, same pages) only
                                 onSaveDigitalCopy={doc.can_save_digital_copy && !isHidden && (activeFile?.key === 'main' || activeFile?.key === 'signed')
                                     ? saveDigitalCopy

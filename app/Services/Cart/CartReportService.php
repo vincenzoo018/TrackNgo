@@ -7,6 +7,7 @@ use App\Models\ArtaEscalation;
 use App\Models\Document;
 use App\Models\ReportLog;
 use App\Models\User;
+use App\Services\Report\ReportDocumentList;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -25,6 +26,10 @@ class CartReportService
         'departments'     => ['label' => 'Department Processing', 'description' => 'Documents each department handled and how long it held them.'],
         'processing_time' => ['label' => 'Processing Time', 'description' => 'How long each workflow stage took, step by step.'],
         'compliance'      => ['label' => 'ARTA Compliance', 'description' => 'Each document against its ARTA processing period.'],
+        'routed'          => ['label' => 'Routed', 'description' => 'Documents sent on to the next office or person, and when.'],
+        'signed'          => ['label' => 'Signed', 'description' => 'Documents that carry at least one signature, and when the last was given.'],
+        'reviewed'        => ['label' => 'Reviewed', 'description' => 'Documents approved by a reviewer on their route (a stop that does not sign).'],
+        'ongoing'         => ['label' => 'Ongoing', 'description' => 'Documents still being processed or returned for correction, and who has them.'],
     ];
 
     public const STATUS_LABELS = [
@@ -38,7 +43,8 @@ class CartReportService
 
     public function __construct(
         protected CartMonitoringService $monitoring,
-        protected AuditTrailServiceInterface $auditTrail
+        protected AuditTrailServiceInterface $auditTrail,
+        protected ReportDocumentList $documentList
     ) {}
 
     public function filters(array $input): array
@@ -69,6 +75,8 @@ class CartReportService
             'departments'     => $this->departments($filters),
             'processing_time' => $this->processingTime($filters),
             'compliance'      => $this->compliance($filters),
+            'routed', 'signed', 'reviewed' => $this->activity($filters, $filters['report']),
+            'ongoing'         => $this->ongoing($filters),
             default           => $this->processing($filters),
         };
     }
@@ -106,6 +114,65 @@ class CartReportService
                 ['label' => 'Completed', 'value' => $completed->count()],
                 ['label' => 'In process', 'value' => $rows->count() - $completed->count()],
                 ['label' => 'Completed on time', 'value' => $completed->count() ? round($onTime / $completed->count() * 100) . '%' : '—'],
+            ],
+        ];
+    }
+
+    /** Routed / signed / reviewed by anyone: the same rule as the Reports table (ReportDocumentList) */
+    private function activity(array $filters, string $kind): array
+    {
+        $rows = $this->rows($filters);
+        $parts = $this->documentList->partsFor($rows->pluck('id'));
+        $key = "{$kind}_at";
+        $rows = $rows->filter(fn ($r) => !empty($parts[$r['id']][$key]))
+            ->map(fn ($r) => $r + ['acted_at' => $parts[$r['id']][$key]])
+            ->sortByDesc('acted_at')->values();
+        $open = $rows->where('is_closed', false);
+
+        return [
+            'columns' => [
+                $this->col('tracking_number', 'Tracking #', 'link'),
+                $this->col('title', 'Title'),
+                $this->col('document_type', 'Type'),
+                $this->col('origin_department', 'Department'),
+                $this->col('date_received', 'Received', 'datetime'),
+                $this->col('acted_at', self::TYPES[$kind]['label'], 'datetime'),
+                $this->col('stage_label', 'Stage'),
+                $this->col('monitor_status', 'ARTA status', 'status'),
+            ],
+            'rows' => $rows->map(fn ($r) => $this->pick($r, ['title', 'document_type', 'origin_department', 'date_received', 'acted_at', 'monitor_status'])
+                + ['stage_label' => $r['stage']['label']])->all(),
+            'summary' => [
+                ['label' => self::TYPES[$kind]['label'] . ' documents', 'value' => $rows->count()],
+                ['label' => 'Still in process', 'value' => $open->count()],
+                ['label' => 'Completed', 'value' => $rows->count() - $open->count()],
+                ['label' => 'Overdue', 'value' => $open->filter(fn ($r) => $r['overdue_days'] > 0)->count()],
+            ],
+        ];
+    }
+
+    /** Still being processed or returned for correction, and who has them now */
+    private function ongoing(array $filters): array
+    {
+        $rows = $this->rows($filters)->where('is_closed', false)->values();
+
+        return [
+            'columns' => [
+                $this->col('tracking_number', 'Tracking #', 'link'),
+                $this->col('title', 'Title'),
+                $this->col('document_type', 'Type'),
+                $this->col('handler', 'With'),
+                $this->col('date_received', 'Received', 'datetime'),
+                $this->col('stage_label', 'Stage'),
+                $this->col('monitor_status', 'ARTA status', 'status'),
+            ],
+            'rows' => $rows->map(fn ($r) => $this->pick($r, ['title', 'document_type', 'date_received', 'monitor_status'])
+                + ['handler' => $this->handler($r), 'stage_label' => $r['stage']['label']])->all(),
+            'summary' => [
+                ['label' => 'Ongoing documents', 'value' => $rows->count()],
+                ['label' => 'Returned for correction', 'value' => $rows->filter(fn ($r) => strtolower((string) ($r['status'] ?? '')) === 'returned')->count()],
+                ['label' => 'Overdue', 'value' => $rows->filter(fn ($r) => $r['overdue_days'] > 0)->count()],
+                ['label' => 'Due within 2 days', 'value' => $rows->filter(fn ($r) => $r['overdue_days'] <= 0 && ($r['remaining_days'] ?? 99) <= 2)->count()],
             ],
         ];
     }

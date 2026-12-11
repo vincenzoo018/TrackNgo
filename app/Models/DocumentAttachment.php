@@ -18,6 +18,8 @@ class DocumentAttachment extends Model
         'file_path',
         'file_size',
         'file_type',
+        // Text read from the file (at upload, or later with "Scan Text" in the viewer)
+        'ocr_text',
         'reason',
         'kind',
         'signed_file_path',
@@ -36,6 +38,14 @@ class DocumentAttachment extends Model
         'superseded_at'          => 'datetime',
         'changes'                => 'array',
     ];
+
+    /** Text read from a file in the browser, trimmed; nothing read is stored as null */
+    public static function cleanText(mixed $text): ?string
+    {
+        $text = is_string($text) ? trim($text) : '';
+
+        return $text === '' ? null : $text;
+    }
 
     /** Replaced by an edited version (kept as its earlier version, no longer in the document's file list) */
     public function isSuperseded(): bool

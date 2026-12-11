@@ -1,6 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import type { LucideIcon } from 'lucide-react';
-import { Building2, Download, FileBarChart, FileClock, FileWarning, Gauge, ShieldAlert, Timer } from 'lucide-react';
+import { Building2, ClipboardCheck, Download, FileBarChart, FileClock, FileWarning, Gauge, Hourglass, PenLine, Send, ShieldAlert, Timer } from 'lucide-react';
 import { useState } from 'react';
 import { DateRangeFilter, EmptyState, FilterBar, LevelBadge, PageHeader, Panel, ResetButton, SelectFilter, StatusBadge, buttonStyles, tableStyles } from '@/components/trackngo/cart/CartUi';
 import { StatCard } from '@/components/trackngo/StatCard';
@@ -11,7 +11,7 @@ import type { EscalationLevel, MonitorStatus, Option } from '@/lib/cart';
 import { formatDate, formatDateTime, plural } from '@/lib/cart';
 import { cn } from '@/lib/utils';
 
-type ReportId = 'processing' | 'delayed' | 'escalations' | 'departments' | 'processing_time' | 'compliance';
+type ReportId = 'processing' | 'delayed' | 'escalations' | 'departments' | 'processing_time' | 'compliance' | 'routed' | 'signed' | 'reviewed' | 'ongoing';
 type Column = { key: string; label: string; kind: 'text' | 'link' | 'datetime' | 'date' | 'number' | 'status' | 'level' | 'remaining' };
 type Row = Record<string, string | number | null> & { id?: number };
 
@@ -40,6 +40,10 @@ const ICONS: Record<ReportId, LucideIcon> = {
     departments: Building2,
     processing_time: Timer,
     compliance: Gauge,
+    routed: Send,
+    signed: PenLine,
+    reviewed: ClipboardCheck,
+    ongoing: Hourglass,
 };
 
 const query = (filters: Filters) =>

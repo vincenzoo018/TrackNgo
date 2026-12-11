@@ -11,7 +11,8 @@ use Carbon\Carbon;
 class ReportService implements ReportServiceInterface
 {
     public function __construct(
-        protected DocumentMetrics $metrics
+        protected DocumentMetrics $metrics,
+        protected ReportDocumentList $documentList
     ) {}
 
     /**
@@ -24,13 +25,12 @@ class ReportService implements ReportServiceInterface
     {
         $isFullAccess = $user->hasFullAccess();
 
-        // Filter parameters
-        $range = $filters['range'] ?? 'all';
-        $departmentFilter = $filters['department'] ?? 'all';
+        // Filter parameters: filed from – to, document type, status group, department (Admin & CART)
+        $filters = $this->metrics->filters($filters);
 
         // ── 1. Scoped Document Query ─────────────────────────────────────────
         $documents = $this->metrics
-            ->scopedQuery($user, ['department', 'type', 'submitter', 'currentHolder', 'currentHolderDepartment'], $range, $departmentFilter)
+            ->scopedQuery($user, ['department', 'type', 'submitter', 'currentHolder', 'currentHolderDepartment'], $filters)
             ->get();
         $totalDocs = $documents->count();
 
@@ -206,7 +206,9 @@ class ReportService implements ReportServiceInterface
             'monthlyTrend'        => $monthlyTrendData,
             'statusDistribution'  => $statusDistribution,
             'insights'            => $insights,
-            ...$this->metrics->viewerContext($user, $range, $departmentFilter, $allDepartments),
+            // The documents behind these figures, with the viewer's part (routed / signed / reviewed) and ongoing
+            'documentList'        => $this->documentList->build($user, $filters),
+            ...$this->metrics->viewerContext($user, $filters, $allDepartments),
         ];
     }
 }

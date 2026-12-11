@@ -276,7 +276,7 @@ class PaperRoutingSlipTest extends TestCase
         $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/approve-next")->assertSessionHasNoErrors();
         $this->receive($this->budget, $doc)->assertOk();
 
-        $this->actingAs($this->budget)->post("/documents/{$doc->document_id}/return", ['reason' => 'Page 14 is unsigned'])->assertSessionHasNoErrors();
+        $this->actingAs($this->budget)->post("/documents/{$doc->document_id}/return", ['reason' => 'Page 14 is unsigned', 'return_type' => 'content'])->assertSessionHasNoErrors();
         $doc->refresh();
         $this->assertSame(['Returned', $this->healthHead->id], [$doc->status, $doc->current_holder_id]);
         $this->assertNull($doc->paper_received_at);

@@ -315,7 +315,7 @@ class AutoReleaseAndVerificationTest extends TestCase
         $this->assertFalse(SystemSetting::newAccountSmsCodeOn());
         $this->actingAs($this->admin)->post('/admin/system/notifications', ['channel' => 'new_account_sms_code', 'on' => true])->assertSessionHasNoErrors();
         $this->assertTrue(SystemSetting::newAccountSmsCodeOn());
-        $this->assertTrue(AuditTrail::where('action', 'New Account SMS Code On')->exists());
+        $this->assertTrue(AuditTrail::where('action', 'Mobile Number SMS Code On')->exists());
 
         $this->actingAs($this->hr)->post('/hr/employees', $this->withVerifiedContacts($this->hr, ['email' => 'rosa.lim@example.test']) + $this->employee([
             'email' => 'rosa.lim@example.test', 'mobile_number' => '09185550222',
@@ -422,6 +422,8 @@ class AutoReleaseAndVerificationTest extends TestCase
 
     public function test_a_changed_contact_is_verified_on_edits_and_in_the_profile(): void
     {
+        // With the Administrator's SMS code switch on (off: see the next test)
+        SystemSetting::put(SystemSetting::NEW_ACCOUNT_SMS_CODE, '1');
         $edit = fn (User $user, array $changes) => $changes + [
             'first_name' => $user->first_name, 'last_name' => $user->last_name, 'email' => $user->email, 'department_id' => $user->department_id,
             'role_id' => $user->role_id, 'mobile_number' => $user->mobile_number, 'is_active' => 1,
@@ -445,5 +447,37 @@ class AutoReleaseAndVerificationTest extends TestCase
         // Another person's verification does not count
         $this->withVerifiedContacts($this->hr, ['mobile_number' => '09185556666']);
         $this->actingAs($this->clerk)->put('/profile', ['mobile_number' => '09185556666'] + $profile)->assertSessionHasErrors('mobile_number');
+    }
+
+    public function test_a_changed_mobile_number_needs_no_sms_code_while_the_admin_switch_is_off(): void
+    {
+        $this->assertFalse(SystemSetting::newAccountSmsCodeOn());
+        $edit = fn (User $user, array $changes) => $changes + [
+            'first_name' => $user->first_name, 'last_name' => $user->last_name, 'email' => $user->email, 'department_id' => $user->department_id,
+            'role_id' => $user->role_id, 'mobile_number' => $user->mobile_number, 'is_active' => 1,
+        ];
+
+        // HR's Edit Employee and the Administrator's Edit User save a new number without its code
+        $this->actingAs($this->hr)->put("/hr/employees/{$this->head->id}", $edit($this->head, ['mobile_number' => '09181112222']))->assertSessionHasNoErrors();
+        $this->assertSame('09181112222', $this->head->refresh()->mobile_number);
+        $this->actingAs($this->admin)->put("/admin/users/{$this->clerk->id}", $edit($this->clerk, ['mobile_number' => '09181113333']))->assertSessionHasNoErrors();
+        $this->assertSame('09181113333', $this->clerk->refresh()->mobile_number);
+
+        // My Profile too
+        $profile = ['first_name' => 'Juan', 'last_name' => 'Tester', 'email' => 'juan@example.test', 'mobile_number' => '09183334444'];
+        $this->actingAs($this->clerk)->put('/profile', $profile)->assertSessionHasNoErrors();
+        $this->assertSame('09183334444', $this->clerk->refresh()->mobile_number);
+
+        // The number must still be a real one, not another account's; a changed email still needs its code
+        $this->actingAs($this->hr)->put("/hr/employees/{$this->head->id}", $edit($this->head, ['mobile_number' => '09001112222']))->assertSessionHasErrors('mobile_number');
+        $this->put("/hr/employees/{$this->head->id}", $edit($this->head, ['mobile_number' => '09183334444']))
+            ->assertSessionHasErrors(['mobile_number' => 'This mobile number is already used by another account.']);
+        $this->put("/hr/employees/{$this->head->id}", $edit($this->head, ['email' => 'ricky.new@example.test']))
+            ->assertSessionHasErrors(['email' => 'Verify this email address with the code sent to it before saving.']);
+        $this->assertSame(0, SmsNotification::where('notification_type', 'verification_code')->count());
+
+        // The pages are told, so they hide the mobile number's "Send code"
+        $this->actingAs($this->hr)->get("/hr/employees/{$this->head->id}/edit")->assertInertia(fn ($page) => $page->where('newAccountSmsCode', false));
+        $this->actingAs($this->clerk)->get('/profile')->assertInertia(fn ($page) => $page->where('newAccountSmsCode', false));
     }
 }

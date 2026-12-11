@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { Plus, ScanLine, Loader2, FileText, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, X, Paperclip, Printer, Tag, ClipboardCheck, ArrowLeft } from 'lucide-react';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { ClientInfoSection, ClientInfo, EMPTY_CLIENT, validateClient } from '@/components/trackngo/ClientInfoSection';
+import { fileKey, useSupportingFileText } from '@/hooks/use-supporting-file-text';
 import type { DigitizedDocument } from '@/lib/ocr';
 import { digitizeUpload } from '@/lib/ocr-upload';
 import { qrDataUrl, useTrackingLink } from '@/lib/qr';
@@ -113,13 +114,17 @@ export default function CreateDocumentModal({
     // The chosen type: its blank-form templates (Admin → Document Templates) and whether the Mayor must act on it
     const selectedType = documentTypes.find((t: any) => String(t.type_id) === String(data.type_id));
     const typeTemplates = ((props as any).dbTemplates ?? []).filter((t: any) => data.type_id && String(t.type_id) === String(data.type_id));
+    // Supporting files are read like the main document (text, and a searchable PDF for a scan or photo)
+    const supportingText = useSupportingFileText(maxUploadBytes);
+    const swapAttachment = (original: File, converted: File) =>
+        setData(prev => ({ ...prev, attachments: prev.attachments.map(f => (fileKey(f) === fileKey(original) ? converted : f)) }));
     // Client details only apply to the clerk's external intake; a paper-only slip carries no files and nobody signs it in the system
     transform(({ client, file, attachments, ocr_text, paper_contents, route, ...rest }) => ({
         ...rest,
         ...(isReceivingClerk ? { client } : {}),
         ...(paperOnly
             ? { is_physical: true, paper_contents, route: route.map(stop => ({ ...stop, signs: false })) }
-            : { file, attachments, ocr_text, route }),
+            : { file, attachments, attachments_ocr_text: attachments.map(f => supportingText.textFor(f)), ocr_text, route }),
     }));
     const fieldErrors = errors as Record<string, string | undefined>;
 
@@ -156,6 +161,7 @@ export default function CreateDocumentModal({
         setRouteOffice('');
         setSubmitError(null);
         setCreatedDoc(null);
+        supportingText.clear();
         reset();
         clearErrors();
         setData('department_id', defaultOriginDept);
@@ -275,7 +281,11 @@ export default function CreateDocumentModal({
 
         const main = data.file ? null : accepted[0];
         const supporting = data.file ? accepted : accepted.slice(1);
-        if (supporting.length) setData(prev => ({ ...prev, attachments: [...prev.attachments, ...supporting] }));
+
+        if (supporting.length) {
+            setData(prev => ({ ...prev, attachments: [...prev.attachments, ...supporting] }));
+            supportingText.read(supporting, swapAttachment);
+        }
         if (main) void scanMainFile(main);
     };
 
@@ -284,6 +294,8 @@ export default function CreateDocumentModal({
         if (isScanning || !data.file) return;
         const next = data.attachments[index];
         const previous = data.file;
+        // The main document's text goes with it to the supporting files
+        supportingText.remember(previous, data.ocr_text, searchable);
         setData(prev => ({ ...prev, attachments: prev.attachments.map((file, i) => (i === index ? previous : file)) }));
         void scanMainFile(next);
     };
@@ -342,6 +354,7 @@ export default function CreateDocumentModal({
         if (data.file && data.file.size > maxUploadBytes) found.file = `The file exceeds the ${maxUploadLabel} upload limit.`;
         if (fileCount > maxFiles) found.attachments = `Upload up to ${maxFiles} files per document.`;
         if (data.file && !ocrComplete) found.file = 'Please wait for the scan to finish.';
+        if (supportingText.reading.length) found.attachments = 'Please wait until the supporting files are read.';
         if (data.file && !String(data.title).trim()) found.title = 'Title is required.';
         if (data.file && !data.type_id) found.type_id = 'Select a document type.';
         // In the order of the form: document, client details, then the route
@@ -534,13 +547,18 @@ export default function CreateDocumentModal({
                                     <Paperclip className="h-4 w-4 shrink-0 text-[var(--tng-slate-400)]" />
                                     <div className="min-w-0 flex-1">
                                         <p className="truncate text-[13px] font-medium text-[var(--tng-slate-800)]">{file.name}</p>
-                                        <p className="text-[11px] text-[var(--tng-slate-500)]">Supporting file · {megabytes(file.size)}</p>
+                                        <p className="flex items-center gap-1 text-[11px] text-[var(--tng-slate-500)]">
+                                            Supporting file · {megabytes(file.size)}
+                                            {supportingText.isReading(file)
+                                                ? <><span aria-hidden="true">·</span><Loader2 className="h-3 w-3 animate-spin text-[var(--tng-blue-600)]" /> Reading text…</>
+                                                : supportingText.convertedFor(file) && ' · Converted to a searchable PDF'}
+                                        </p>
                                     </div>
                                     {data.file && (
                                         <button
                                             type="button"
                                             onClick={() => makeMain(index)}
-                                            disabled={isScanning}
+                                            disabled={isScanning || supportingText.isReading(file)}
                                             className="shrink-0 text-[12px] font-medium text-[var(--tng-blue-600)] hover:underline disabled:opacity-40"
                                             title="Use this file as the main document (the one that is read and signed)"
                                         >

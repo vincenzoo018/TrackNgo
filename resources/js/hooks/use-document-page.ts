@@ -1,7 +1,8 @@
 import { router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
-import { mockDocuments, mockAuditTrail } from '@/lib/mock-data';
+import type { ReturnKind } from '@/components/trackngo/ReturnModal';
 import { useLiveUpdates } from '@/hooks/use-live-updates';
+import { mockDocuments, mockAuditTrail } from '@/lib/mock-data';
 
 /** Props every role's document page receives from DocumentController@page. */
 export type DocumentPageProps = {
@@ -48,6 +49,7 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
 
     const [forwardModalOpen, setForwardModalOpen] = useState(false);
     const [returnModalOpen, setReturnModalOpen] = useState(false);
+    const [returnError, setReturnError] = useState('');
     const [correctionModalOpen, setCorrectionModalOpen] = useState(false);
     // Returned to its uploader: editing the files in the system, and resubmitting the edited files
     const [editorOpen, setEditorOpen] = useState(false);
@@ -118,14 +120,19 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
         });
     };
 
-    /** Send the document back to its uploader with the reason logged; the success modal says who has it now. */
-    const postReturn = (reason: string) => {
+    /**
+     * Send the document back to its uploader with the reason logged; the success modal says who has it now.
+     * type: 'content' (the returner's annotations say what to change) or 'supporting' (a supporting document is missing).
+     */
+    const postReturn = (reason: string, type: ReturnKind) => {
         const message = doc.return_to?.is_you
             ? 'The document stays with you for correction.'
             : `Document returned to ${doc.return_to?.name ?? 'the uploader'} for correction.`;
         setIsActionLoading(true);
+        setReturnError('');
         router.post(`/documents/${doc.document_id}/return`, {
-            reason
+            reason,
+            return_type: type,
         }, {
             preserveState: true,
             preserveScroll: true,
@@ -134,7 +141,10 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
                 setIsActionLoading(false);
                 setSuccessState({ isOpen: true, title: 'Returned', message });
             },
-            onError: () => setIsActionLoading(false)
+            onError: (errors) => {
+                setIsActionLoading(false);
+                setReturnError(errors.return_type || errors.reason || Object.values(errors)[0] || 'The document could not be returned.');
+            }
         });
     };
 
@@ -171,6 +181,8 @@ export function useDocumentPage({ dbDocument, dbAuditTrail, dbComments, dbDepart
         setForwardModalOpen,
         returnModalOpen,
         setReturnModalOpen,
+        returnError,
+        setReturnError,
         correctionModalOpen,
         setCorrectionModalOpen,
         editorOpen,
