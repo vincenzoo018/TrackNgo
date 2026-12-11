@@ -8,6 +8,8 @@ use App\Models\DocumentRouteStop;
 use App\Models\DocumentSignatory;
 use App\Models\RoutingSlip;
 use App\Models\User;
+use App\Services\Calendar\WorkingDayCalendar;
+use App\Services\Cart\ArtaClock;
 use App\Services\Document\DocumentMetrics;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
@@ -32,15 +34,14 @@ class ReportDocumentList
     ];
 
     public function __construct(
-        protected DocumentMetrics $metrics
+        protected DocumentMetrics $metrics,
+        protected WorkingDayCalendar $calendar
     ) {}
 
     /**
-     * $titles false: skip the per-document title check (counts only)
-     *
      * @return array{rows: array<int, array>, total: int, truncated: bool, everyone: bool}
      */
-    public function build(User $user, array $filters, bool $titles = true): array
+    public function build(User $user, array $filters): array
     {
         $everyone = $user->hasFullAccess();
         $userId = (int) $user->id;
@@ -54,7 +55,8 @@ class ReportDocumentList
         $total = (clone $query)->toBase()->getCountForPagination();
         $documents = $query->limit(self::LIMIT)->get();
 
-        $rows = $documents->map(function (Document $doc) use ($user, $userId, $everyone, $titles) {
+        $today = $this->calendar->day(now())->toDateString();
+        $rows = $documents->map(function (Document $doc) use ($user, $userId, $everyone, $today) {
             $group = $this->metrics->statusGroup($doc);
             $filed = $this->metrics->filedAt($doc);
             // Filing is routing it too: the filer's part starts when they file it
@@ -64,7 +66,7 @@ class ReportDocumentList
             return [
                 'id'          => $doc->document_id,
                 'reference'   => $doc->tracking_number ?: $doc->reference_number,
-                'title'       => $titles ? $doc->visibleTitle($user) : null,
+                'title'       => $doc->visibleTitle($user),
                 'type'        => $doc->type?->type_name,
                 'office'      => $doc->department?->code ?: $doc->department?->department_name,
                 'office_name' => $doc->department?->department_name,
@@ -79,29 +81,15 @@ class ReportDocumentList
                 'routed_at'   => self::iso($routed),
                 'signed_at'   => self::iso($signed),
                 'reviewed_at' => self::iso($doc->reviewed_at),
+                'completed_at' => self::iso($doc->completed_at),
+                'due_date'    => $doc->arta_due_date?->toDateString(),
+                // Still open past its ARTA deadline (the lists' Overdue tab rule)
+                'overdue'     => $doc->arta_due_date !== null && $doc->arta_due_date->toDateString() < $today
+                    && !in_array(strtolower((string) $doc->status), ArtaClock::CLOSED_STATUSES, true),
             ];
         })->values()->all();
 
         return ['rows' => $rows, 'total' => $total, 'truncated' => $total > count($rows), 'everyone' => $everyone];
-    }
-
-    /**
-     * How many documents of each tab, without the rows (the Dashboard's links to the Reports table)
-     *
-     * @return array{all: int, routed: int, signed: int, reviewed: int, ongoing: int}
-     */
-    public function counts(User $user, array $filters): array
-    {
-        $result = $this->build($user, $filters, false);
-        $rows = collect($result['rows']);
-
-        return [
-            'all'      => $result['total'],
-            'routed'   => $rows->whereNotNull('routed_at')->count(),
-            'signed'   => $rows->whereNotNull('signed_at')->count(),
-            'reviewed' => $rows->whereNotNull('reviewed_at')->count(),
-            'ongoing'  => $rows->whereIn('group', ['in_progress', 'returned'])->count(),
-        ];
     }
 
     /**

@@ -1,27 +1,54 @@
 import { Head, Link, usePage } from '@inertiajs/react';
 import {
     Archive,
-    Search,
     Download,
     Eye,
     FileText,
     ArrowUp,
     ArrowDown,
-    X,
     ExternalLink,
     Printer,
 } from 'lucide-react';
 import { useState, useMemo, useRef } from 'react';
-import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
-import { SeverityPill } from '@/components/trackngo/SeverityPill';
-import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
+import { ApplyFilterForm } from '@/components/trackngo/ApplyFilterForm';
 import { BaseModal, ModalSection, ModalSecondaryButton } from '@/components/trackngo/BaseModal';
-import { getArtaDaysLate } from '@/lib/arta';
+import { DateRangeFilter, SearchInput, SelectFilter } from '@/components/trackngo/cart/CartUi';
+import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
+import { SeverityPill } from '@/components/trackngo/SeverityPill';
 import TablePagination from '@/components/trackngo/TablePagination';
 import TabNavigation from '@/components/trackngo/TabNavigation';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
+import { getArtaDaysLate } from '@/lib/arta';
 
 const ICON_BUTTON = 'p-1 text-slate-400 hover:text-[#0066cc] transition-colors rounded hover:bg-slate-100/70 focus:outline-none focus:ring-2 focus:ring-[#0066cc]/40 active:scale-95 cursor-pointer';
+
+type SortOrder = 'finished_desc' | 'finished_asc' | 'filed_desc' | 'filed_asc' | 'ref_asc' | 'ref_desc';
+
+const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
+    { value: 'finished_asc', label: 'Earliest finished' },
+    { value: 'filed_desc', label: 'Latest filed' },
+    { value: 'filed_asc', label: 'Earliest filed' },
+    { value: 'ref_asc', label: 'Reference A–Z' },
+    { value: 'ref_desc', label: 'Reference Z–A' },
+];
+
+/** The archive's filters: finished from – to, document type, department, ARTA standing and the order (applied together) */
+type ArchiveFilters = { from: string; to: string; type: string; dept: string; arta: '' | 'compliant' | 'overdue'; sort: SortOrder };
+
+const NO_FILTERS: ArchiveFilters = { from: '', to: '', type: '', dept: '', arta: '', sort: 'finished_desc' };
+
+/** The office day ('Y-m-d', Asia/Manila) of a timestamp */
+const officeDay = (value: string | null | undefined) =>
+    value ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value)) : '';
+
+/** When the document was finished (its last change when no completion was recorded) */
+const finishedAt = (doc: any): string | null => doc.completed_at || doc.updated_at || doc.created_at || null;
+
+const filedAt = (doc: any): string | null => doc.date_filed || doc.created_at || null;
+
+const shortDate = (value: string | null) =>
+    value ? new Date(value).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }) : '—';
 
 export default function ArchivedDocumentsIndex() {
     const { props, url } = usePage();
@@ -34,15 +61,12 @@ export default function ArchivedDocumentsIndex() {
     const currentRole = ((props.role as string) === 'department_head' || urlSegment === 'department-head') ? 'department-head' : ((props.role as string) || urlSegment || 'receiving');
 
     const [searchQuery, setSearchQuery] = useState('');
-    const [selectedIds, setSelectedIds] = useState<number[]>([]);
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
     const [activeTab, setActiveTab] = useState<'all' | 'approved' | 'completed' | 'archived'>('all');
-    const [filterType, setFilterType] = useState('');
-    const [filterDept, setFilterDept] = useState('');
-    const [filterArta, setFilterArta] = useState<'all' | 'compliant' | 'overdue'>('all');
-    const [sortField, setSortField] = useState<'ref' | 'date_filed' | 'completed_at'>('completed_at');
-    const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+    // Choices wait in the draft until Apply; the list shows the applied ones (the search works as you type)
+    const [draft, setDraft] = useState<ArchiveFilters>(NO_FILTERS);
+    const [applied, setApplied] = useState<ArchiveFilters>(NO_FILTERS);
     const [exportModalOpen, setExportModalOpen] = useState(false);
     const [previewDoc, setPreviewDoc] = useState<any | null>(null);
     // Paper copy of a finished document: the final signed copy (or the file when nothing was signed), PIN first
@@ -67,104 +91,119 @@ export default function ArchivedDocumentsIndex() {
         const counts = { all: documents.length, approved: 0, completed: 0, archived: 0 };
         documents.forEach((doc: any) => {
             const s = (doc.status || '').toLowerCase();
-            if (s === 'approved') counts.approved++;
-            else if (s === 'completed') counts.completed++;
-            else counts.archived++;
+
+            if (s === 'approved') {
+counts.approved++;
+} else if (s === 'completed') {
+counts.completed++;
+} else {
+counts.archived++;
+}
         });
+
         return counts;
     }, [documents]);
 
     const filteredDocs = useMemo(() => {
-        let result = documents.filter((doc: any) => {
+        const q = searchQuery.trim().toLowerCase();
+        const result = documents.filter((doc: any) => {
             const s = (doc.status || '').toLowerCase();
 
             // Tab filtering
-            if (activeTab === 'approved' && s !== 'approved') return false;
-            if (activeTab === 'completed' && s !== 'completed') return false;
-            if (activeTab === 'archived' && s !== 'archived' && s !== 'archive') return false;
+            if (activeTab === 'approved' && s !== 'approved') {
+return false;
+}
 
-            // ARTA status filtering
+            if (activeTab === 'completed' && s !== 'completed') {
+return false;
+}
+
+            if (activeTab === 'archived' && s !== 'archived' && s !== 'archive') {
+return false;
+}
+
+            // Finished from – to (whole office days)
+            const finishedDay = officeDay(finishedAt(doc));
+
+            if (applied.from && finishedDay < applied.from) {
+return false;
+}
+
+            if (applied.to && finishedDay > applied.to) {
+return false;
+}
+
+            if (applied.type && String(doc.type_id) !== applied.type) {
+return false;
+}
+
+            if (applied.dept && String(doc.department_id) !== applied.dept) {
+return false;
+}
+
+            // ARTA standing
             const late = getArtaDaysLate(doc) ?? 0;
-            if (filterArta === 'compliant' && late > 0) return false;
-            if (filterArta === 'overdue' && late === 0) return false;
 
-            // Search query filtering
-            const q = searchQuery.toLowerCase();
-            const matchesSearch = !q ||
+            if (applied.arta === 'compliant' && late > 0) {
+return false;
+}
+
+            if (applied.arta === 'overdue' && late === 0) {
+return false;
+}
+
+            return !q ||
                 (doc.reference_number || '').toLowerCase().includes(q) ||
                 (doc.tracking_number || '').toLowerCase().includes(q) ||
                 (doc.title || '').toLowerCase().includes(q) ||
                 (doc.department?.department_name || '').toLowerCase().includes(q) ||
                 (doc.type?.type_name || '').toLowerCase().includes(q) ||
                 (doc.sender || '').toLowerCase().includes(q);
-
-            const matchesType = !filterType || String(doc.type_id) === filterType;
-            const matchesDept = !filterDept || String(doc.department_id) === filterDept;
-
-            return matchesSearch && matchesType && matchesDept;
         });
 
-        result.sort((a: any, b: any) => {
-            if (sortField === 'ref') {
-                const refA = a.reference_number || '';
-                const refB = b.reference_number || '';
-                return sortDir === 'asc' ? refA.localeCompare(refB) : refB.localeCompare(refA);
-            }
-            if (sortField === 'date_filed') {
-                const dateA = new Date(a.date_filed || a.created_at || 0).getTime();
-                const dateB = new Date(b.date_filed || b.created_at || 0).getTime();
-                return sortDir === 'asc' ? dateA - dateB : dateB - dateA;
-            }
-            // default: completed_at / updated_at
-            const compA = new Date(a.completed_at || a.updated_at || a.created_at || 0).getTime();
-            const compB = new Date(b.completed_at || b.updated_at || b.created_at || 0).getTime();
-            return sortDir === 'asc' ? compA - compB : compB - compA;
-        });
+        const time = (value: string | null) => new Date(value || 0).getTime();
+        const [field, direction] = applied.sort.split('_') as ['finished' | 'filed' | 'ref', 'asc' | 'desc'];
+        const sign = direction === 'asc' ? 1 : -1;
 
-        return result;
-    }, [documents, searchQuery, activeTab, filterType, filterDept, filterArta, sortField, sortDir]);
+        return result.sort((a: any, b: any) => {
+            if (field === 'ref') {
+                return sign * (a.reference_number || '').localeCompare(b.reference_number || '');
+            }
+
+            return sign * (field === 'filed' ? time(filedAt(a)) - time(filedAt(b)) : time(finishedAt(a)) - time(finishedAt(b)));
+        });
+    }, [documents, searchQuery, activeTab, applied]);
 
     const paginatedDocs = useMemo(() => {
         const start = (currentPage - 1) * pageSize;
+
         return filteredDocs.slice(start, start + pageSize);
     }, [filteredDocs, currentPage, pageSize]);
 
-    const activeFilterCount = [
-        filterType,
-        filterDept,
-        filterArta !== 'all' ? filterArta : '',
-    ].filter(Boolean).length;
+    const appliedCount = [applied.from || applied.to, applied.type, applied.dept, applied.arta, applied.sort !== NO_FILTERS.sort].filter(Boolean).length;
+    const setFilter = (changes: Partial<ArchiveFilters>) => setDraft((current) => ({ ...current, ...changes }));
 
-    const toggleSelect = (id: number) => {
-        setSelectedIds((prev) =>
-            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-        );
-    };
-
-    const toggleAll = () => {
-        if (selectedIds.length === paginatedDocs.length && paginatedDocs.length > 0) {
-            setSelectedIds([]);
-        } else {
-            setSelectedIds(paginatedDocs.map((d: any) => d.document_id));
-        }
-    };
-
-    const clearFilters = () => {
-        setFilterType('');
-        setFilterDept('');
-        setFilterArta('all');
-        setSearchQuery('');
-        setActiveTab('all');
+    const applyFilters = (next: ArchiveFilters) => {
+        setDraft(next);
+        setApplied(next);
         setCurrentPage(1);
     };
 
-    const handleSort = (field: 'ref' | 'date_filed' | 'completed_at') => {
-        if (sortField === field) {
-            setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-        } else {
-            setSortField(field);
-            setSortDir('desc');
+    // Column headings sort at once (the order is part of the filters too)
+    const sortBy = (field: 'ref' | 'filed' | 'finished') => {
+        const [current, direction] = applied.sort.split('_');
+        const sort = `${field}_${current === field && direction === 'desc' ? 'asc' : field === 'ref' && current !== field ? 'asc' : 'desc'}` as SortOrder;
+        applyFilters({ ...applied, sort });
+    };
+
+    const sortIcon = (field: 'ref' | 'filed' | 'finished') => {
+        const [current, direction] = applied.sort.split('_');
+
+        if (current !== field) {
+            return null;
         }
+
+        return direction === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />;
     };
 
     const handleExportCSV = () => {
@@ -175,6 +214,7 @@ export default function ArchivedDocumentsIndex() {
             'Document Type',
             'Department',
             'Date Filed',
+            'Date Finished',
             'Final Status',
             'ARTA Processing Days',
             'ARTA Status',
@@ -182,13 +222,15 @@ export default function ArchivedDocumentsIndex() {
         const rows = filteredDocs.map((d: any) => {
             const late = getArtaDaysLate(d) ?? 0;
             const artaStatus = late > 0 ? `Late (${late}d)` : 'On time';
+
             return [
                 d.reference_number,
                 d.tracking_number ?? '',
                 d.title ?? '',
                 d.type?.type_name ?? '',
                 d.department?.department_name ?? '',
-                d.date_filed ? new Date(d.date_filed).toLocaleDateString() : (d.created_at?.slice(0, 10) ?? ''),
+                officeDay(filedAt(d)),
+                officeDay(finishedAt(d)),
                 d.status ?? '',
                 d.type?.arta_processing_days ?? 3,
                 artaStatus,
@@ -210,7 +252,7 @@ export default function ArchivedDocumentsIndex() {
         <TrackngoLayout>
             <Head title="Archived Documents — TrackNGo Mati" />
 
-            <div className="space-y-6">
+            <div className="space-y-5">
                 {/* ── Page Header ────────────────────────────────────────── */}
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
@@ -220,15 +262,13 @@ export default function ArchivedDocumentsIndex() {
                         </p>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                        <button
-                            onClick={() => setExportModalOpen(true)}
-                            className="inline-flex items-center gap-2 rounded-lg bg-[#0066cc] px-4 py-2 text-[14px] font-medium text-white shadow-xs transition-all hover:bg-[#005bb5] hover:shadow-sm"
-                        >
-                            <Download className="h-4 w-4 text-white shrink-0" />
-                            Export CSV
-                        </button>
-                    </div>
+                    <button
+                        onClick={() => setExportModalOpen(true)}
+                        className="inline-flex items-center gap-2 rounded-lg bg-[#0066cc] px-4 py-2 text-[14px] font-medium text-white shadow-xs transition-all hover:bg-[#005bb5] hover:shadow-sm"
+                    >
+                        <Download className="h-4 w-4 text-white shrink-0" />
+                        Export CSV
+                    </button>
                 </div>
 
                 {/* ── Tabs (their counts replace the old stat cards) ── */}
@@ -245,126 +285,83 @@ export default function ArchivedDocumentsIndex() {
                     }}
                 />
 
-                {/* ── Filter Bar ──────────────────────────────────────────── */}
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
-                    {/* Search & Select Filters */}
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-4">
-                        {/* Search Input */}
-                        <div className="relative">
-                            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                            <input
-                                type="text"
-                                value={searchQuery}
-                                onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
-                                placeholder="Search reference, tracking no. or title"
-                                className="w-full rounded-lg border border-slate-200 bg-slate-50/50 pl-9 pr-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400"
-                            />
-                            {searchQuery && (
-                                <button
-                                    onClick={() => { setSearchQuery(''); setCurrentPage(1); }}
-                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                                >
-                                    <X className="h-3.5 w-3.5" />
-                                </button>
-                            )}
-                        </div>
-
-                        {/* Department Filter */}
-                        <div>
-                            <select
-                                value={filterDept}
-                                onChange={(e) => { setFilterDept(e.target.value); setCurrentPage(1); }}
-                                className="w-full rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs text-slate-700 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400"
-                            >
-                                <option value="">All Departments</option>
-                                {departments.map((dept: any) => (
-                                    <option key={dept.department_id} value={dept.department_id}>
-                                        {dept.department_name}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-
-                        {/* Document Type Filter */}
-                        <div>
-                            <select
-                                value={filterType}
-                                onChange={(e) => { setFilterType(e.target.value); setCurrentPage(1); }}
-                                className="w-full rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs text-slate-700 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400"
-                            >
-                                <option value="">All Document Types</option>
-                                {documentTypes.map((type: any) => (
-                                    <option key={type.type_id} value={type.type_id}>
-                                        {type.type_name}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-
-                        {/* ARTA Compliance Filter */}
-                        <div>
-                            <select
-                                value={filterArta}
-                                onChange={(e) => { setFilterArta(e.target.value as any); setCurrentPage(1); }}
-                                className="w-full rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs text-slate-700 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400"
-                            >
-                                <option value="all">On time or late</option>
-                                <option value="compliant">On time</option>
-                                <option value="overdue">Late</option>
-                            </select>
-                        </div>
+                {/* ── Filters: finished dates, type, department, ARTA and order, applied together ── */}
+                <ApplyFilterForm
+                    changed={JSON.stringify(draft) !== JSON.stringify(applied)}
+                    appliedCount={appliedCount}
+                    onApply={() => applyFilters(draft)}
+                    onClear={() => applyFilters(NO_FILTERS)}
+                    className="lg:grid lg:grid-cols-[minmax(19rem,1.5fr)_repeat(4,minmax(0,1fr))_auto]"
+                >
+                    <div className="sm:w-[20rem] lg:w-auto">
+                        <DateRangeFilter label="Finished" from={draft.from} to={draft.to} onChange={(from, to) => setFilter({ from, to })} />
                     </div>
-
-                    {/* Active filter count & clear */}
-                    {(activeFilterCount > 0 || searchQuery) && (
-                        <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-xs">
-                            <span className="text-slate-500">{filteredDocs.length} result{filteredDocs.length === 1 ? '' : 's'}</span>
-                            <button
-                                onClick={clearFilters}
-                                className="font-semibold text-rose-600 hover:text-rose-700 hover:underline"
-                            >
-                                Clear filters
-                            </button>
-                        </div>
-                    )}
-                </div>
+                    <SelectFilter
+                        label="All types"
+                        value={draft.type}
+                        onChange={(type) => setFilter({ type })}
+                        options={documentTypes.map((type: any) => ({ value: String(type.type_id), label: type.type_name }))}
+                        className="sm:w-40 lg:w-auto"
+                    />
+                    <SelectFilter
+                        label="All departments"
+                        value={draft.dept}
+                        onChange={(dept) => setFilter({ dept })}
+                        options={departments.map((dept: any) => ({ value: String(dept.department_id), label: dept.department_name }))}
+                        className="sm:w-44 lg:w-auto"
+                    />
+                    <SelectFilter
+                        label="On time or late"
+                        value={draft.arta}
+                        onChange={(arta) => setFilter({ arta: arta as ArchiveFilters['arta'] })}
+                        options={[{ value: 'compliant', label: 'On time' }, { value: 'overdue', label: 'Late' }]}
+                        className="sm:w-40 lg:w-auto"
+                    />
+                    <SelectFilter
+                        label="Latest finished"
+                        value={draft.sort === NO_FILTERS.sort ? '' : draft.sort}
+                        onChange={(sort) => setFilter({ sort: (sort || NO_FILTERS.sort) as SortOrder })}
+                        options={SORT_OPTIONS}
+                        className="sm:w-48 lg:w-auto"
+                    />
+                </ApplyFilterForm>
 
                 {/* ── Main Data Table ────────────────────────────────────── */}
                 <div className="tng-snap overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                    {/* The search works as you type, within the applied filters */}
+                    <div className="flex flex-col gap-3 border-b border-slate-100 bg-slate-50/50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                        <p className="text-[13px] text-slate-600">
+                            {filteredDocs.length.toLocaleString()} {filteredDocs.length === 1 ? 'document' : 'documents'}
+                        </p>
+                        <SearchInput
+                            value={searchQuery}
+                            onChange={(value) => {
+                                setSearchQuery(value);
+                                setCurrentPage(1);
+                            }}
+                            placeholder="Search reference, tracking no. or title"
+                            className="sm:w-80"
+                        />
+                    </div>
                     <div className="overflow-x-auto w-full">
                         <table className="w-full text-left border-collapse text-[13px] text-slate-700">
                             <thead className="border-b border-[var(--tng-slate-200)] bg-[var(--tng-slate-50)]">
                                 <tr>
-                                    <th className="w-10 px-4 py-3 text-center">
-                                        <input
-                                            type="checkbox"
-                                            checked={selectedIds.length === paginatedDocs.length && paginatedDocs.length > 0}
-                                            onChange={toggleAll}
-                                            className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500"
-                                        />
-                                    </th>
-                                    <th
-                                        onClick={() => handleSort('ref')}
-                                        className="cursor-pointer select-none px-4 py-3 transition-colors hover:text-[#0066cc] text-[14px] font-normal text-slate-600"
-                                    >
-                                        <div className="flex items-center gap-1">
-                                            <span>Reference Number</span>
-                                            {sortField === 'ref' && (
-                                                sortDir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />
-                                            )}
-                                        </div>
+                                    <th className="px-4 py-3 text-[14px] font-normal text-slate-600">
+                                        <button type="button" onClick={() => sortBy('ref')} className="inline-flex items-center gap-1 transition-colors hover:text-[#0066cc]">
+                                            Reference Number {sortIcon('ref')}
+                                        </button>
                                     </th>
                                     <th className="px-4 py-3 text-[14px] font-normal text-slate-600">Department</th>
-                                    <th
-                                        onClick={() => handleSort('date_filed')}
-                                        className="cursor-pointer select-none px-4 py-3 transition-colors hover:text-[#0066cc] text-[14px] font-normal text-slate-600"
-                                    >
-                                        <div className="flex items-center gap-1">
-                                            <span>Date Filed</span>
-                                            {sortField === 'date_filed' && (
-                                                sortDir === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />
-                                            )}
-                                        </div>
+                                    <th className="px-4 py-3 text-[14px] font-normal text-slate-600">
+                                        <button type="button" onClick={() => sortBy('filed')} className="inline-flex items-center gap-1 whitespace-nowrap transition-colors hover:text-[#0066cc]">
+                                            Filed {sortIcon('filed')}
+                                        </button>
+                                    </th>
+                                    <th className="px-4 py-3 text-[14px] font-normal text-slate-600">
+                                        <button type="button" onClick={() => sortBy('finished')} className="inline-flex items-center gap-1 whitespace-nowrap transition-colors hover:text-[#0066cc]">
+                                            Finished {sortIcon('finished')}
+                                        </button>
                                     </th>
                                     <th className="px-4 py-3 text-[14px] font-normal text-slate-600">Final Status</th>
                                     <th className="px-4 py-3 text-[14px] font-normal text-slate-600">ARTA</th>
@@ -374,33 +371,13 @@ export default function ArchivedDocumentsIndex() {
                             <tbody className="divide-y divide-slate-100 font-normal">
                                 {paginatedDocs.map((doc: any) => {
                                     const showUrl = `/${currentRole}/documents/${doc.document_id}`;
-                                    const dateFiled = doc.date_filed || doc.created_at;
-                                    const formattedDateFiled = dateFiled
-                                        ? new Date(dateFiled).toLocaleDateString('en-US', {
-                                              month: 'short',
-                                              day: '2-digit',
-                                              year: 'numeric',
-                                          })
-                                        : '—';
-
-                                    const isApproved = (doc.status || '').toLowerCase() === 'approved';
-                                    const isCompleted = (doc.status || '').toLowerCase() === 'completed';
+                                    const late = getArtaDaysLate(doc);
 
                                     return (
                                         <tr
                                             key={doc.document_id}
                                             className="group transition-colors odd:bg-white even:bg-slate-50/75 hover:bg-blue-50/40"
                                         >
-                                            {/* Checkbox */}
-                                            <td className="px-4 py-3 text-center">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={selectedIds.includes(doc.document_id)}
-                                                    onChange={() => toggleSelect(doc.document_id)}
-                                                    className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500"
-                                                />
-                                            </td>
-
                                             {/* Reference & Title */}
                                             <td className="px-4 py-3">
                                                 <div className="flex items-start gap-2.5">
@@ -408,10 +385,7 @@ export default function ArchivedDocumentsIndex() {
                                                         <FileText className="h-3.5 w-3.5" />
                                                     </div>
                                                     <div className="min-w-0">
-                                                        <Link
-                                                            href={showUrl}
-                                                            className="text-[13px] font-normal text-[#0066cc] hover:underline"
-                                                        >
+                                                        <Link href={showUrl} className="text-[13px] font-normal text-[#0066cc] hover:underline">
                                                             {doc.reference_number}
                                                         </Link>
                                                         <p className="truncate text-[13px] text-slate-700 font-normal max-w-sm">
@@ -429,52 +403,23 @@ export default function ArchivedDocumentsIndex() {
                                                 </div>
                                             </td>
 
-                                            {/* Department */}
-                                            <td className="px-4 py-3">
-                                                <span className="font-normal text-[13px] text-slate-700">
-                                                    {doc.department?.department_name || '—'}
-                                                </span>
-                                            </td>
+                                            <td className="px-4 py-3 text-[13px] text-slate-700">{doc.department?.department_name || '—'}</td>
+                                            <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">{shortDate(filedAt(doc))}</td>
+                                            <td className="whitespace-nowrap px-4 py-3 text-[13px] text-slate-700">{shortDate(finishedAt(doc))}</td>
 
-                                            {/* Date Filed */}
                                             <td className="px-4 py-3">
-                                                <div className="whitespace-nowrap text-slate-700 font-normal text-[13px]">{formattedDateFiled}</div>
-                                                {doc.completed_at && (
-                                                    <div className="whitespace-nowrap text-[12px] text-slate-400 mt-0.5">
-                                                        Done {new Date(doc.completed_at).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}
-                                                    </div>
-                                                )}
-                                            </td>
-
-                                            {/* Status */}
-                                            <td className="px-4 py-3">
-                                                {isApproved ? (
-                                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[12px] font-medium text-emerald-700 border border-emerald-200">
-                                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                                        Approved
-                                                    </span>
-                                                ) : isCompleted ? (
-                                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-2.5 py-0.5 text-[12px] font-medium text-teal-700 border border-teal-200">
-                                                        <span className="h-1.5 w-1.5 rounded-full bg-teal-500" />
-                                                        Completed
-                                                    </span>
-                                                ) : (
-                                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[12px] font-medium text-slate-700 border border-slate-300">
-                                                        <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
-                                                        Archived
-                                                    </span>
-                                                )}
+                                                <SeverityPill status={doc.status} />
                                             </td>
 
                                             {/* ARTA Compliance */}
                                             <td className="px-4 py-3">
-                                                {(() => {
-                                                    const late = getArtaDaysLate(doc);
-                                                    if (late === null) return <span className="text-slate-400">—</span>;
-                                                    return late > 0
-                                                        ? <span className="whitespace-nowrap rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[12px] font-medium text-red-700">{late}d late</span>
-                                                        : <span className="whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[12px] font-medium text-emerald-700">On time</span>;
-                                                })()}
+                                                {late === null ? (
+                                                    <span className="text-slate-400">—</span>
+                                                ) : late > 0 ? (
+                                                    <span className="whitespace-nowrap rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[12px] font-medium text-red-700">{late}d late</span>
+                                                ) : (
+                                                    <span className="whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[12px] font-medium text-emerald-700">On time</span>
+                                                )}
                                             </td>
 
                                             {/* Actions */}
@@ -533,17 +478,16 @@ export default function ArchivedDocumentsIndex() {
                                 <Archive className="h-6 w-6" />
                             </div>
                             <h3 className="mt-3 text-sm font-semibold text-slate-900">
-                                No archived documents found
+                                {appliedCount > 0 || searchQuery ? 'No archived documents match' : 'No archived documents yet'}
                             </h3>
-                            <p className="mt-1 text-xs text-slate-500 max-w-sm mx-auto">
-                                Documents marked as Approved or Completed will automatically appear here once finalized.
-                            </p>
-                            {activeFilterCount > 0 && (
+                            {(appliedCount > 0 || searchQuery) && (
                                 <button
-                                    onClick={clearFilters}
+                                    onClick={() => {
+ applyFilters(NO_FILTERS); setSearchQuery(''); 
+}}
                                     className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                                 >
-                                    Reset Filters
+                                    Clear filters
                                 </button>
                             )}
                         </div>

@@ -1,5 +1,5 @@
-import { Link } from '@inertiajs/react';
-import { Download } from 'lucide-react';
+import { Link, router } from '@inertiajs/react';
+import { Download, Eye } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { SearchInput } from '@/components/trackngo/cart/CartUi';
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
@@ -25,6 +25,11 @@ export type ReportDocumentRow = {
     routed_at: string | null;
     signed_at: string | null;
     reviewed_at: string | null;
+    completed_at: string | null;
+    /** ARTA due day ('Y-m-d') */
+    due_date: string | null;
+    /** Still open past its ARTA deadline */
+    overdue: boolean;
 };
 
 export type ReportDocumentList = { rows: ReportDocumentRow[]; total: number; truncated: boolean; everyone: boolean };
@@ -96,6 +101,7 @@ export function ReportDocumentsTable({ list, currentRole, tab, onTabChange, filt
     }, [list.rows, tab, search]);
 
     const dateColumn = TAB_DATE[tab];
+    const documentUrl = (row: ReportDocumentRow) => `/${currentRole}/documents/${row.id}`;
     const shown = rows.slice((page - 1) * pageSize, page * pageSize);
 
     const changeTab = (next: ReportListTab) => {
@@ -158,20 +164,30 @@ export function ReportDocumentsTable({ list, currentRole, tab, onTabChange, filt
                                     {label}
                                 </th>
                             ))}
+                            <th className="whitespace-nowrap px-4 py-3 text-right text-[14px] font-normal">Actions</th>
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                         {shown.length === 0 ? (
                             <tr>
-                                <td colSpan={7} className="px-4 py-12 text-center text-sm text-slate-500">
+                                <td colSpan={8} className="px-4 py-12 text-center text-sm text-slate-500">
                                     {search ? 'No documents match the search.' : 'No documents for these filters.'}
                                 </td>
                             </tr>
                         ) : (
                             shown.map((row) => (
-                                <tr key={row.id} className="transition-colors hover:bg-slate-50/70">
+                                <tr
+                                    key={row.id}
+                                    // The whole row opens the document (the reference and the eye are links too)
+                                    onClick={(event) => {
+                                        if (!(event.target as HTMLElement).closest('a, button')) {
+                                            router.visit(documentUrl(row));
+                                        }
+                                    }}
+                                    className="cursor-pointer transition-colors hover:bg-blue-50/40"
+                                >
                                     <td className="whitespace-nowrap px-4 py-3">
-                                        <Link href={`/${currentRole}/documents/${row.id}`} className="font-medium text-[#0066cc] hover:underline">
+                                        <Link href={documentUrl(row)} className="font-medium text-[#0066cc] hover:underline">
                                             {row.reference}
                                         </Link>
                                     </td>
@@ -193,6 +209,16 @@ export function ReportDocumentsTable({ list, currentRole, tab, onTabChange, filt
                                     </td>
                                     <td className="whitespace-nowrap px-4 py-3">{formatDate(row.filed_at)}</td>
                                     <td className="whitespace-nowrap px-4 py-3">{formatDate(row[dateColumn.key] as string | null)}</td>
+                                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                                        <Link
+                                            href={documentUrl(row)}
+                                            title="View document"
+                                            aria-label={`View ${row.reference}`}
+                                            className="inline-flex rounded p-1 text-slate-400 transition-colors hover:bg-slate-100/70 hover:text-[#0066cc] focus:outline-none focus:ring-2 focus:ring-[#0066cc]/40"
+                                        >
+                                            <Eye className="h-[18px] w-[18px]" />
+                                        </Link>
+                                    </td>
                                 </tr>
                             ))
                         )}
