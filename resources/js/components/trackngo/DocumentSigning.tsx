@@ -1,4 +1,5 @@
 import { ArrowDownToLine, CheckCircle2, Clock, FileSignature, Loader2 } from 'lucide-react';
+import { signableFileLabel } from '@/lib/signature-layout';
 
 export type SignatureSummary = {
     required: boolean;
@@ -150,9 +151,9 @@ export function SignatoriesPanel({
                                                                 onClick={() => onViewFile(a.signed_file_path && a.signed_file_path !== a.file_path ? `attsigned-${a.attachment_id}` : `att-${a.attachment_id}`)}
                                                                 className="inline break-all text-left font-medium text-[#0066cc] hover:underline"
                                                             >
-                                                                {a.file_name}
+                                                                {signableFileLabel(a)}
                                                             </button>
-                                                        ) : a.file_name}
+                                                        ) : signableFileLabel(a)}
                                                     </span>
                                                 ))}
                                             </p>

@@ -10,6 +10,7 @@ use App\Models\DocumentAttachment;
 use App\Models\DocumentType;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Document\DigitalCopyService;
 use App\Services\Document\DocumentService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -171,12 +172,12 @@ class SupportingFileSignaturesTest extends TestCase
         $doc = $this->fileDocument([[$this->engineer, true]]);
         $other = $this->fileDocument([[$this->mayor, true]]);
         $otherFile = DocumentAttachment::where('document_id', $other->document_id)->first();
-        $digitalCopy = DocumentAttachment::create([
-            'document_id' => $doc->document_id, 'user_id' => $this->engineer->id, 'file_name' => 'Digital copy.docx',
-            'file_path' => 'digital-copies/x.docx', 'file_size' => 10, 'file_type' => 'docx', 'kind' => DocumentAttachment::KIND_DIGITAL_COPY,
+        $notes = DocumentAttachment::create([
+            'document_id' => $doc->document_id, 'user_id' => $this->engineer->id, 'file_name' => 'notes.txt',
+            'file_path' => 'attachments/notes.txt', 'file_size' => 10, 'file_type' => 'text/plain',
         ]);
 
-        foreach ([$otherFile->attachment_id, $digitalCopy->attachment_id, 999999] as $wrong) {
+        foreach ([$otherFile->attachment_id, $notes->attachment_id, 999999] as $wrong) {
             $this->signAndApprove($this->engineer, $doc, [$wrong])->assertSessionHasErrors('stamp_attachments');
         }
         $this->signAndApprove($this->engineer, $doc, ['not-a-number'])->assertSessionHasErrors('stamp_attachments.0');
@@ -184,7 +185,63 @@ class SupportingFileSignaturesTest extends TestCase
         // Nothing was signed and the document did not move
         $this->assertSame(0, DigitalSignature::count());
         $this->assertSame($this->engineer->id, $doc->refresh()->current_holder_id);
-        $this->assertFalse($this->pageFiles($this->engineer, 'department-head', $doc)['Digital copy.docx']['stampable']);
+        $this->assertFalse($this->pageFiles($this->engineer, 'department-head', $doc)['notes.txt']['stampable']);
+    }
+
+    public function test_the_digital_copy_can_be_signed_is_then_locked_and_its_signed_copy_is_kept_at_the_end(): void
+    {
+        $doc = $this->fileDocument([[$this->engineer, true], [$this->mayor, true]], ['budget.pdf']);
+        app(DigitalCopyService::class)->savePage($doc, 1, 'Lot 12 is approved for construction.', $this->engineer);
+        $copy = DocumentAttachment::where('document_id', $doc->document_id)->where('kind', DocumentAttachment::KIND_DIGITAL_COPY)->sole();
+        $page = fn (User $user, string $prefix) => $this->actingAs($user)->get("/{$prefix}/documents/{$doc->document_id}")->assertOk()->viewData('page')['props'];
+
+        // A signer may choose it like a supporting file
+        $props = $page($this->engineer, 'department-head');
+        $this->assertTrue(collect($props['dbAttachments'])->firstWhere('attachment_id', $copy->attachment_id)['stampable']);
+        $this->assertSame([false, true], [$props['dbDocument']['digital_copy']['signed'], $props['dbDocument']['can_save_digital_copy']]);
+
+        $this->signAndApprove($this->engineer, $doc, [$copy->attachment_id])->assertSessionHasNoErrors();
+        $this->assertSame([$copy->attachment_id], DigitalSignature::where('signed_by_user_id', $this->engineer->id)->sole()->attachments->pluck('attachment_id')->all());
+        $this->assertStringContainsString(
+            'stamped on the main document and 1 file (Digital copy (Word))',
+            AuditTrail::where('document_id', $doc->document_id)->where('action', 'Digital Signature Stamped')->sole()->description,
+        );
+
+        // Signed: locked, so the signature stays on the text that was signed
+        $locked = ['digital_copy' => 'The digital copy has been signed, so it can no longer be changed.'];
+        $this->actingAs($this->engineer)->postJson("/documents/{$doc->document_id}/digital-copy", ['page' => 2, 'text' => 'More text'])
+            ->assertStatus(422)->assertJsonValidationErrors($locked);
+        $this->postJson("/documents/{$doc->document_id}/digital-copy", ['page' => 1, 'text' => 'Changed', 'mode' => 'replace'])->assertStatus(422);
+        $this->postJson("/documents/{$doc->document_id}/digital-copy/pages/1/move", ['direction' => 'down'])->assertStatus(422)->assertJsonValidationErrors($locked);
+        $this->deleteJson("/documents/{$doc->document_id}/digital-copy/pages/1")->assertStatus(422)->assertJsonValidationErrors($locked);
+        $this->assertSame(1, \App\Models\DocumentDigitalCopyPage::where('document_id', $doc->document_id)->count());
+        $this->assertSame($copy->file_path, $copy->refresh()->file_path);
+
+        // The next signer sees it signed (locked) and pre-ticked
+        $props = $page($this->mayor, 'mayor');
+        $this->assertTrue($props['dbDocument']['digital_copy']['signed']);
+        $this->assertTrue($props['dbDocument']['digital_copies'][0]['signed']);
+        $this->assertTrue(collect($props['dbAttachments'])->firstWhere('attachment_id', $copy->attachment_id)['signed_before']);
+
+        // Its stamped copy (Word, with a "Signatures" table)
+        $this->actingAs($this->mayor)->postJson("/documents/{$doc->document_id}/attachments/{$copy->attachment_id}/signed-copy", [
+            'file' => $this->wordFile('signed.docx', 'Lot 12 is approved for construction. Signatures'), 'signatures' => 1, 'version' => 1,
+        ])->assertOk();
+        $this->assertStringEndsWith('.docx', $copy->refresh()->signed_file_path);
+        $this->assertSame(1, AuditTrail::where('description', 'like', 'Signed copy of the digital copy (Word) with 1 signature stamped%')->count());
+
+        // Finished: the signed copy is kept in place of the unsigned Word file
+        $doc->forceFill(['status' => 'completed'])->save();
+        $unsigned = $copy->file_path;
+        $this->assertSame(1, app(\App\Services\Document\VersionCleanupService::class)->signedCopiesReplaceOriginals($doc->refresh()));
+        $copy->refresh();
+        $this->assertSame($copy->signed_file_path, $copy->file_path);
+        $this->assertSame("{$doc->reference_number} - Digital copy.docx", $copy->file_name);
+        Storage::disk('local')->assertMissing($unsigned);
+        $this->assertStringEndsWith(
+            'in place of the unsigned originals: the digital copy (Word).',
+            AuditTrail::where('action', 'Signed Copies Kept')->sole()->description,
+        );
     }
 
     public function test_a_signed_supporting_file_gets_its_own_stamped_copy_opened_and_downloaded_like_the_others(): void

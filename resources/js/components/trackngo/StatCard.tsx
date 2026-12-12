@@ -1,8 +1,9 @@
-import { cn } from '@/lib/utils';
-import { useEffect, useState, ReactNode, isValidElement } from 'react';
 import { Link } from '@inertiajs/react';
 import { ArrowUpRight } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { useEffect, useState, isValidElement } from 'react';
+import type { ReactNode} from 'react';
+import { cn } from '@/lib/utils';
 
 export type StatCardProps = {
     title?: string;
@@ -44,11 +45,13 @@ export function StatCard({
     useEffect(() => {
         if (!isNumeric) {
             setDisplayNumeric(value);
+
             return;
         }
 
         if (numericTarget === 0) {
             setDisplayNumeric(0);
+
             return;
         }
 
@@ -74,11 +77,16 @@ export function StatCard({
 
     // Icon rendering helper (supports both forwardRef components like Lucide icons and pre-rendered JSX elements)
     const renderIcon = () => {
-        if (!icon) return null;
+        if (!icon) {
+return null;
+}
+
         if (isValidElement(icon)) {
             return icon;
         }
+
         const IconComponent = icon as any;
+
         return <IconComponent className="h-4 w-4 text-[#0066cc] stroke-[2.2]" />;
     };
 
@@ -86,7 +94,8 @@ export function StatCard({
     const alerting = tone === 'alert' && Number(value) > 0;
 
     // Every card has the same rows (title row of a fixed height, number, one sub-line, kept blank when there is none),
-    // so the numbers of a row of cards sit on one line whether or not a card has an icon or a sub-line
+    // so the numbers of a row of cards sit on one line whether or not a card has an icon or a sub-line. The title stays
+    // on the left; the number and its sub-line sit on the right
     const cardInner = (
         <div className="flex h-full flex-col justify-between gap-2.5">
             {/* Top row: 16px bold uppercase title + optional minimal icon / arrow */}
@@ -106,8 +115,8 @@ export function StatCard({
                 </div>
             </div>
 
-            {/* Middle & Bottom: 28px bold value + 12px muted sub-label */}
-            <div className="mt-auto">
+            {/* Middle & Bottom: 28px bold value + 12px muted sub-label, right-aligned */}
+            <div className="mt-auto text-right">
                 <div className={cn('text-[28px] font-bold leading-tight tracking-tight tabular-nums select-none', alerting ? 'text-red-600' : 'text-slate-900')}>
                     {isNumeric ? Number(displayNumeric).toLocaleString() : displayNumeric}
                 </div>

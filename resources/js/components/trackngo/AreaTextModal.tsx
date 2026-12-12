@@ -141,7 +141,7 @@ export function AreaTextModal({
                             type="button"
                             onClick={() => saveToDocument('new')}
                             disabled={!value.trim() || storing || choosing}
-                            title="Add this page's text to the document's digital copy (Word), kept with the document"
+                            title="Add this page's text to this file's digital copy (Word), kept with the document"
                             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--tng-blue-600)] px-3 py-2 text-[13px] font-medium text-white transition-colors hover:bg-[var(--tng-blue-700)] disabled:opacity-50"
                         >
                             <FileCheck2 className="h-4 w-4" />

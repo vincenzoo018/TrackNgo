@@ -74,9 +74,12 @@ class DocumentController extends Controller
         $revisions = app(\App\Services\Document\DocumentRevisionService::class);
         $document->setAttribute('revision_info', $canView ? $revisions->present($document) : null);
         $document->setAttribute('abilities', $revisions->abilities($document, $user));
-        // Digital copy (Word) built from the pages saved with Area OCR, and whether this viewer may add to it
+        // Digital copies (Word) built from the pages of scanned files saved with Area OCR (the main file's, and each
+        // scanned supporting file's), and whether this viewer may add to them (a signed copy is locked: its "signed")
         $digitalCopyAllowed = $canView && !$document->isRecordOnlyFor($user) && !$user->hasRole('CART');
-        $document->setAttribute('digital_copy', $digitalCopyAllowed ? app(\App\Services\Document\DigitalCopyService::class)->present($document) : null);
+        $digitalCopies = $digitalCopyAllowed ? app(\App\Services\Document\DigitalCopyService::class)->presentAll($document) : [];
+        $document->setAttribute('digital_copies', $digitalCopies);
+        $document->setAttribute('digital_copy', collect($digitalCopies)->firstWhere('source_attachment_id', null));
         $document->setAttribute('can_save_digital_copy', $digitalCopyAllowed);
         // Returned to its uploader: the files they uploaded and may edit in the system, and their private drafts
         $edits = app(\App\Services\Document\DocumentEditService::class);
@@ -456,6 +459,28 @@ class DocumentController extends Controller
                 'note.required'           => 'Describe what you corrected.',
                 'note.min'                => 'Describe the correction in a few words.',
             ]);
+        } elseif ($request->input('mode') === 'missing') {
+            // mode=missing (returned for a missing supporting document): the missing file(s), a new main document (a new
+            // version, with the reason), or both
+            if ($request->hasFile('main_file')) {
+                Gate::authorize('createRevision', Document::findOrFail($id));
+            }
+            $request->validate([
+                'files'            => 'nullable|array|max:' . StoreDocumentRequest::MAX_FILES,
+                'files.*'          => 'file|mimes:' . implode(',', StoreDocumentRequest::VIEWABLE_TYPES) . '|max:' . StoreDocumentRequest::APP_MAX_UPLOAD_KB,
+                'files_ocr_text'   => 'nullable|array|max:' . StoreDocumentRequest::MAX_FILES,
+                'files_ocr_text.*' => 'nullable|string',
+                'main_file'        => 'nullable|file|mimes:' . implode(',', StoreDocumentRequest::VIEWABLE_TYPES) . '|max:' . StoreDocumentRequest::APP_MAX_UPLOAD_KB,
+                'ocr_text'         => 'nullable|string',
+                'note'             => ($request->hasFile('main_file') ? 'required|min:5|' : 'nullable|') . 'string|max:500',
+            ], StoreDocumentRevisionRequest::fileMessages('main_file') + [
+                'files.max'        => 'Attach up to ' . StoreDocumentRequest::MAX_FILES . ' files at a time.',
+                'files.*.mimes'    => 'Files must be PDF, Word (.docx) or images (PNG/JPG).',
+                'files.*.max'      => 'Each file must not be larger than ' . (StoreDocumentRequest::APP_MAX_UPLOAD_KB / 1024) . ' MB.',
+                'files.*.uploaded' => 'A file could not be uploaded. The server accepts files up to ' . StoreDocumentRequest::maxUploadLabel() . '.',
+                'note.required'    => 'Give the reason for the new main document.',
+                'note.min'         => 'Describe the change in a few words.',
+            ]);
         } elseif ($request->input('mode') === 'version') {
             // mode=version: the corrected main file becomes a new version (earlier versions are kept), with a reason
             Gate::authorize('createRevision', Document::findOrFail($id));
@@ -488,7 +513,7 @@ class DocumentController extends Controller
         $document = $this->documentService->executeWorkflowAction((int) $id, 'resubmit', [
             'files'     => in_array($mode, ['version', 'paper', 'edits', 'correct'], true) ? [] : $request->file('files', []),
             'note'      => $request->input('note'),
-            'main_file' => in_array($mode, ['version', 'correct'], true) ? $request->file('main_file') : null,
+            'main_file' => in_array($mode, ['version', 'correct', 'missing'], true) ? $request->file('main_file') : null,
             'ocr_text'  => $request->input('ocr_text'),
             'files_ocr_text' => (array) $request->input('files_ocr_text', []),
             'replacements'   => $mode === 'correct' ? (array) $request->file('replacements', []) : [],

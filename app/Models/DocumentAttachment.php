@@ -22,6 +22,8 @@ class DocumentAttachment extends Model
         'ocr_text',
         'reason',
         'kind',
+        // A digital copy: the supporting file it was made from (null: the main file)
+        'source_attachment_id',
         'signed_file_path',
         'signed_copy_signatures',
         // Edited in the system: the earlier version it replaced, its version, when it was replaced, what changed
@@ -34,10 +36,26 @@ class DocumentAttachment extends Model
     protected $casts = [
         'signed_copy_signatures' => 'integer',
         'previous_attachment_id' => 'integer',
+        'source_attachment_id'   => 'integer',
         'version_number'         => 'integer',
         'superseded_at'          => 'datetime',
         'changes'                => 'array',
     ];
+
+    /**
+     * A file replaced by its corrected version takes its digital copy with it: the copy was made from the earlier
+     * file (it becomes an earlier version too, and goes when the earlier versions are cleared)
+     */
+    protected static function booted(): void
+    {
+        static::updated(function (DocumentAttachment $file) {
+            if ($file->kind === null && $file->superseded_at !== null && $file->wasChanged('superseded_at')) {
+                static::where('document_id', $file->document_id)->where('kind', self::KIND_DIGITAL_COPY)
+                    ->where('source_attachment_id', $file->attachment_id)->whereNull('superseded_at')
+                    ->update(['superseded_at' => $file->superseded_at]);
+            }
+        });
+    }
 
     /** Text read from a file in the browser, trimmed; nothing read is stored as null */
     public static function cleanText(mixed $text): ?string
@@ -59,10 +77,18 @@ class DocumentAttachment extends Model
     /** Files a signature can be stamped on: PDF and photos (stamped into a PDF), Word (a "Signatures" table) */
     public const STAMPABLE_EXTENSIONS = ['pdf', 'docx', 'png', 'jpg', 'jpeg'];
 
-    /** A supporting file the signers may choose to sign (not the digital copy, and a type that can be stamped) */
+    public function isDigitalCopy(): bool
+    {
+        return $this->kind === self::KIND_DIGITAL_COPY;
+    }
+
+    /**
+     * A file the signers may choose to sign besides the main document: a supporting file of a type that can be stamped,
+     * or the digital copy (Word), which is locked once it carries a signature (DigitalCopyService)
+     */
     public function isStampable(): bool
     {
-        return $this->kind === null
+        return ($this->kind === null || $this->isDigitalCopy())
             && !$this->isSuperseded()
             && in_array(strtolower(pathinfo((string) $this->file_path, PATHINFO_EXTENSION)), self::STAMPABLE_EXTENSIONS, true);
     }

@@ -640,6 +640,37 @@ export async function readPdfArea(page: pdfjsLib.PDFPageProxy, rect: PdfRect, on
     }
 }
 
+/**
+ * A scanned page: it shows a large picture (a scan, a photo; 15% of the page or more). Area OCR offers "Save to
+ * document" (the file's digital copy) only on such pages; a page typed on a computer is already digital.
+ */
+export async function pageHasPicture(page: pdfjsLib.PDFPageProxy): Promise<boolean> {
+    const pictures = await picturesOn(page).catch(() => [] as Picture[]);
+
+    return largePictures(page, pictures).length > 0;
+}
+
+/**
+ * Area OCR on a picture that is not a PDF page (a photo, a picture inside a Word file): the cut-out part, cleaned,
+ * its curved lines straightened and read as one block of text, as paragraphs. Returns '' when nothing is readable.
+ */
+export async function readPictureArea(canvas: HTMLCanvasElement, onProgress?: OcrProgress): Promise<string> {
+    const cleaned = straightenLines(cleanForOcr(canvas));
+    const worker = await openWorker(onProgress);
+
+    try {
+        onProgress?.('Running OCR on the selected area...');
+        await worker.setParameters({ tessedit_pageseg_mode: '6' as any });
+        const { data } = await worker.recognize(cleaned, {}, { text: true, blocks: true });
+
+        return paragraphsFromOcr(data.blocks, data.text || '');
+    } finally {
+        await worker.terminate();
+        cleaned.width = 0;
+        cleaned.height = 0;
+    }
+}
+
 /** OCR of a single image or canvas: whatever is read, unfiltered. */
 export async function ocrImage(
     image: Blob | HTMLCanvasElement,

@@ -267,4 +267,77 @@ class DigitalCopyTest extends TestCase
         $this->actingAs($this->head)->postJson("/documents/{$this->document->document_id}/export", ['attachment_id' => $attachmentId, 'pin' => '000000'])->assertForbidden();
         $this->actingAs($this->head)->postJson("/documents/{$this->document->document_id}/export", ['attachment_id' => $attachmentId, 'pin' => '135790'])->assertOk();
     }
+
+    /** A supporting file of the document */
+    private function attach(string $name, string $path): DocumentAttachment
+    {
+        return DocumentAttachment::create([
+            'document_id' => $this->document->document_id, 'user_id' => $this->clerk->id, 'file_name' => $name,
+            'file_path' => $path, 'file_size' => 10, 'file_type' => 'application/octet-stream',
+        ]);
+    }
+
+    public function test_each_scanned_supporting_file_gets_its_own_copy_and_word_files_get_none(): void
+    {
+        $photo = $this->attach('clearance.jpg', 'attachments/clearance.jpg');
+        $scan = $this->attach('budget.pdf', 'attachments/budget.pdf');
+        $word = $this->attach('letter.docx', 'attachments/letter.docx');
+        $saveTo = fn (DocumentAttachment $file, int $page, string $text) => $this->actingAs($this->head)->postJson(
+            "/documents/{$this->document->document_id}/digital-copy", ['page' => $page, 'text' => $text, 'attachment_id' => $file->attachment_id],
+        );
+
+        $this->save($this->head, 1, 'Main page one')->assertOk();
+        $saveTo($photo, 1, 'Barangay clearance of Juan')->assertOk()->assertJson(['message' => 'Page 1 was saved to the digital copy of clearance.jpg.']);
+        // Page 1 of the budget is a different page 1: its own copy, no "already in the copy" question
+        $saveTo($scan, 1, 'Budget page one')->assertOk();
+        $saveTo($scan, 2, 'Budget page two')->assertOk();
+        $saveTo($word, 1, 'Typed letter')->assertStatus(422)->assertJsonValidationErrors(['digital_copy' => 'letter.docx is a Word file, already digital: it has no digital copy.']);
+        $other = $this->makeDocument(isInternal: false);
+        $foreign = DocumentAttachment::create(['document_id' => $other->document_id, 'user_id' => $this->clerk->id, 'file_name' => 'x.pdf', 'file_path' => 'attachments/x.pdf', 'file_size' => 1, 'file_type' => 'application/pdf']);
+        $saveTo($foreign, 1, 'Not mine')->assertStatus(422)->assertJsonValidationErrors('digital_copy');
+
+        $copies = DocumentAttachment::where('document_id', $this->document->document_id)->where('kind', DocumentAttachment::KIND_DIGITAL_COPY)->get()->keyBy('source_attachment_id');
+        $this->assertCount(3, $copies);
+        $this->assertSame('clearance - Digital copy.docx', $copies[$photo->attachment_id]->file_name);
+        $this->assertSame('budget - Digital copy.docx', $copies[$scan->attachment_id]->file_name);
+        $this->assertSame("{$this->document->reference_number} - Digital copy.docx", $copies['']->file_name);
+        $this->assertSame([false, false], $this->positions($this->wordText($copies[$scan->attachment_id]), ['Main page one', 'Barangay']));
+        $this->assertNotFalse(strpos($this->wordText($copies[$scan->attachment_id]), 'Budget page two'));
+        $this->assertSame(1, AuditTrail::where('description', 'like', 'Page 2 was added to the digital copy of budget.pdf (Word)%')->count());
+
+        // Moved and removed on its own copy
+        $this->actingAs($this->head)->postJson("/documents/{$this->document->document_id}/digital-copy/pages/2/move", ['direction' => 'up', 'attachment_id' => $scan->attachment_id])
+            ->assertOk()->assertJson(['pages' => [2, 1]]);
+        $this->actingAs($this->head)->deleteJson("/documents/{$this->document->document_id}/digital-copy/pages/1?attachment_id={$photo->attachment_id}")
+            ->assertOk()->assertJson(['pages' => []]);
+        $this->assertNull(DocumentAttachment::where('source_attachment_id', $photo->attachment_id)->first());
+
+        // The page lists every copy: the main file's first
+        $page = $this->actingAs($this->head)->get("/department-head/documents/{$this->document->document_id}")->viewData('page')['props']['dbDocument'];
+        $this->assertSame([null, $scan->attachment_id], array_column($page['digital_copies'], 'source_attachment_id'));
+        $this->assertSame(['budget.pdf', [2, 1]], [$page['digital_copies'][1]['source_name'], $page['digital_copies'][1]['pages']]);
+        $this->assertSame([1], $page['digital_copy']['pages']);
+    }
+
+    public function test_a_word_main_file_has_no_copy_and_a_corrected_supporting_file_takes_its_copy_with_it(): void
+    {
+        $wordDocument = $this->makeDocument(isInternal: false);
+        $wordDocument->forceFill(['attachment_path' => 'documents/letter.docx'])->save();
+        $this->save($this->head, 1, 'Typed', $wordDocument)->assertStatus(422)->assertJsonValidationErrors(['digital_copy' => 'A Word file is already digital: it has no digital copy.']);
+
+        $scan = $this->attach('budget.pdf', 'attachments/budget.pdf');
+        $this->actingAs($this->head)->postJson("/documents/{$this->document->document_id}/digital-copy", ['page' => 1, 'text' => 'Budget', 'attachment_id' => $scan->attachment_id])->assertOk();
+        $copy = DocumentAttachment::where('source_attachment_id', $scan->attachment_id)->sole();
+
+        // A note on the copy is about the budget
+        $this->annotate($this->document, $this->head, 'Budget', $copy->attachment_id);
+        $this->assertSame([$scan->attachment_id], \App\Services\Document\DocumentWorkflowService::annotatedFiles($this->document, $this->head));
+
+        // The budget is corrected: its copy becomes an earlier version too, and saving to the old file is refused
+        $scan->update(['superseded_at' => now()]);
+        $this->assertNotNull($copy->refresh()->superseded_at);
+        $this->assertSame([], \App\Services\Document\DocumentWorkflowService::annotatedFiles($this->document, $this->head));
+        $this->actingAs($this->head)->postJson("/documents/{$this->document->document_id}/digital-copy", ['page' => 2, 'text' => 'More', 'attachment_id' => $scan->attachment_id])->assertStatus(422);
+        $this->assertSame([], $this->actingAs($this->head)->get("/department-head/documents/{$this->document->document_id}")->viewData('page')['props']['dbDocument']['digital_copies']);
+    }
 }

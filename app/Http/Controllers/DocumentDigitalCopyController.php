@@ -10,8 +10,9 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 /**
- * Area OCR → "Save to document": the pages of a document's main file, scanned one at a time, go into ONE digital copy
- * (Word). A page already in the copy is added below or replaced (the person chooses); pages can be moved and removed.
+ * Area OCR → "Save to document": the pages of a scanned file, read one at a time, go into that file's ONE digital copy
+ * (Word): the main file's, or a scanned supporting file's (attachment_id). A page already in the copy is added below or
+ * replaced (the person chooses); pages can be moved and removed.
  */
 class DocumentDigitalCopyController extends Controller
 {
@@ -25,6 +26,7 @@ class DocumentDigitalCopyController extends Controller
             'page' => 'required|integer|min:1|max:10000',
             'text' => 'required|string|max:200000',
             'mode' => ['nullable', Rule::in(DigitalCopyService::MODES)],
+            'attachment_id' => 'nullable|integer',
         ], [
             'text.required' => 'There is no text to save.',
         ]);
@@ -35,15 +37,18 @@ class DocumentDigitalCopyController extends Controller
         }
 
         $page = (int) $validated['page'];
+        $document = Document::findOrFail($id);
+        $source = $this->digitalCopies->sourceFor($document, $validated['attachment_id'] ?? null);
 
         try {
             $result = $this->digitalCopies->savePage(
-                Document::findOrFail($id),
+                $document,
                 $page,
                 $text,
                 $request->user(),
                 $validated['mode'] ?? DigitalCopyService::MODE_NEW,
                 $request->ip(),
+                $source,
             );
         } catch (DigitalCopyPageExistsException $e) {
             // The person chooses: add below the saved text, or replace it
@@ -52,7 +57,7 @@ class DocumentDigitalCopyController extends Controller
 
         return response()->json($result + [
             'message' => match ($result['outcome']) {
-                'added'    => "Page {$page} was saved to the document's digital copy.",
+                'added'    => $source ? "Page {$page} was saved to the digital copy of {$source->file_name}." : "Page {$page} was saved to the document's digital copy.",
                 'appended' => "The text was added below page {$page}'s saved text.",
                 'replaced' => "Page {$page} of the digital copy was replaced.",
             },
@@ -62,10 +67,13 @@ class DocumentDigitalCopyController extends Controller
     public function move(Request $request, int $id, int $page): JsonResponse
     {
         $validated = $request->validate([
-            'direction' => ['required', Rule::in(['up', 'down'])],
+            'direction'     => ['required', Rule::in(['up', 'down'])],
+            'attachment_id' => 'nullable|integer',
         ]);
+        $document = Document::findOrFail($id);
+        $source = $this->digitalCopies->sourceFor($document, $validated['attachment_id'] ?? null);
 
-        $result = $this->digitalCopies->movePage(Document::findOrFail($id), $page, $validated['direction'], $request->user(), $request->ip());
+        $result = $this->digitalCopies->movePage($document, $page, $validated['direction'], $request->user(), $request->ip(), $source);
 
         return response()->json($result + [
             'message' => $result['moved'] ? "Page {$page} was moved {$validated['direction']}." : "Page {$page} is already " . ($validated['direction'] === 'up' ? 'first.' : 'last.'),
@@ -74,7 +82,11 @@ class DocumentDigitalCopyController extends Controller
 
     public function destroy(Request $request, int $id, int $page): JsonResponse
     {
-        $result = $this->digitalCopies->removePage(Document::findOrFail($id), $page, $request->user(), $request->ip());
+        $validated = $request->validate(['attachment_id' => 'nullable|integer']);
+        $document = Document::findOrFail($id);
+        $source = $this->digitalCopies->sourceFor($document, $validated['attachment_id'] ?? null);
+
+        $result = $this->digitalCopies->removePage($document, $page, $request->user(), $request->ip(), $source);
 
         return response()->json($result + [
             'message' => $result['pages'] === []

@@ -108,10 +108,7 @@ class SignatureService implements SignatureServiceInterface
                 action: 'Digital Signature Stamped',
                 description: "Registered signature of {$actor->name}" . ($role ? " ({$role})" : '')
                     . ($signingFor ? " signing for {$signingFor->name}" : '')
-                    . ($count > 0
-                        ? " stamped on the main document and {$count} supporting file" . ($count === 1 ? '' : 's')
-                            . ' (' . $supportingFiles->pluck('file_name')->implode(', ') . ')'
-                        : ' stamped on the document')
+                    . ($count > 0 ? ' stamped on the main document and ' . self::filesPhrase($supportingFiles) : ' stamped on the document')
                     . ($revision && $revision->version_number > 1 ? " (Version {$revision->version_number})" : '')
                     . " — signature {$signed} of {$total}.",
                 actor: $actor,
@@ -270,7 +267,10 @@ class SignatureService implements SignatureServiceInterface
                 $this->auditTrailService->logDocumentAction(
                     document: $locked,
                     action: 'Signed Copy Updated',
-                    description: "Copy of the supporting file {$lockedFile->file_name} with {$signatureCount} signature"
+                    description: ($lockedFile->isDigitalCopy()
+                        ? 'Signed copy of the digital copy ' . ($lockedFile->source_attachment_id ? $lockedFile->file_name : '(Word)')
+                        : "Copy of the supporting file {$lockedFile->file_name}")
+                        . " with {$signatureCount} signature"
                         . ($signatureCount === 1 ? '' : 's') . ' stamped was attached to the document.',
                     actor: $actor,
                     ipAddress: $ipAddress
@@ -410,7 +410,6 @@ class SignatureService implements SignatureServiceInterface
             }
 
             $role = $actor->role?->role_name;
-            $count = $newFiles->count();
             $version = $document->currentRevision()->value('version_number');
 
             $this->auditTrailService->logDocumentAction(
@@ -418,8 +417,7 @@ class SignatureService implements SignatureServiceInterface
                 action: 'Digital Signature Stamped',
                 description: "Registered signature of {$actor->name}" . ($role ? " ({$role})" : '')
                     . ', already on the main document' . ($version > 1 ? " (Version {$version})" : '')
-                    . ", stamped on {$count} more supporting file" . ($count === 1 ? '' : 's')
-                    . ' (' . $newFiles->pluck('file_name')->implode(', ') . ').',
+                    . ', stamped on ' . self::filesPhrase($newFiles, 'more ') . '.',
                 actor: $actor,
                 ipAddress: $ipAddress
             );
@@ -470,8 +468,23 @@ class SignatureService implements SignatureServiceInterface
     }
 
     /**
-     * The supporting files chosen on "Sign & Approve": they must be this document's own files of a type that can be
-     * stamped (never the digital copy)
+     * "2 supporting files (budget.pdf, photo.jpg)", or "2 files (budget.pdf, Digital copy (Word))" when the digital copy
+     * is one of them
+     *
+     * @param  \Illuminate\Support\Collection<int, DocumentAttachment>  $files
+     */
+    private static function filesPhrase($files, string $more = ''): string
+    {
+        $count = $files->count();
+        $noun = $files->contains(fn (DocumentAttachment $file) => $file->isDigitalCopy()) ? 'file' : 'supporting file';
+
+        return "{$count} {$more}{$noun}" . ($count === 1 ? '' : 's')
+            . ' (' . $files->map(fn (DocumentAttachment $file) => $file->isDigitalCopy() && !$file->source_attachment_id ? 'Digital copy (Word)' : $file->file_name)->implode(', ') . ')';
+    }
+
+    /**
+     * The files chosen on "Sign & Approve" besides the main document: this document's own supporting files of a type
+     * that can be stamped, or its digital copy (the Word file made with Area OCR)
      *
      * @return \Illuminate\Support\Collection<int, DocumentAttachment>
      */

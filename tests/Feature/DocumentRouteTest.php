@@ -503,7 +503,7 @@ class DocumentRouteTest extends TestCase
         $this->assertSame([null, null], [$doc->refresh()->return_reason, $doc->return_type]);
     }
 
-    public function test_a_missing_supporting_document_return_needs_no_annotation_but_the_correction_must_attach_one(): void
+    public function test_a_missing_supporting_document_return_needs_no_annotation_and_the_correction_brings_a_file_or_a_new_main_document(): void
     {
         $this->fileInternal($this->healthHead, [$this->stop($this->engineer, false), $this->stop($this->mayor, true)])->assertSessionHasNoErrors();
         $doc = $this->latest();
@@ -511,12 +511,10 @@ class DocumentRouteTest extends TestCase
         $this->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the budget annex', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
         $this->assertSame(['Returned', 'supporting'], [$doc->refresh()->status, $doc->return_type]);
 
-        // Nothing attached, or a new main version instead: refused (the main document stays as it is)
+        // Nothing attached: refused; the uploader may also send a new main document (allowed by the policy)
         $this->actingAs($this->healthHead)->post("/documents/{$doc->document_id}/resubmit", ['mode' => 'edits', 'note' => 'Nothing new'])
             ->assertSessionHasErrors('files');
-        $this->post("/documents/{$doc->document_id}/resubmit", [
-            'mode' => 'version', 'main_file' => UploadedFile::fake()->createWithContent('memo-v2.pdf', '%PDF-1.4 memo v2'), 'note' => 'New memo',
-        ])->assertForbidden();
+        $this->assertTrue(\Illuminate\Support\Facades\Gate::forUser($this->healthHead)->allows('createRevision', $doc->refresh()));
         $this->assertSame('Returned', $doc->refresh()->status);
 
         $this->actingAs($this->healthHead)->post("/documents/{$doc->document_id}/resubmit", [

@@ -843,7 +843,14 @@ class DocumentWorkflowService
             }
             $file = $files->get($comment->attachment_id);
             if ($file && $file->kind !== null) {
-                $main = true;
+                // A digital copy: about the file it was made from (the main file's copy: the main document); a copy
+                // of a file since corrected is history
+                $source = $file->source_attachment_id ? $files->get($file->source_attachment_id) : null;
+                if (!$file->source_attachment_id) {
+                    $main = $main || !$file->isSuperseded();
+                } elseif ($source && !$source->isSuperseded() && !$file->isSuperseded()) {
+                    $ids[(int) $source->attachment_id] = (int) $source->attachment_id;
+                }
             } elseif ($file && !$file->isSuperseded()) {
                 $ids[(int) $file->attachment_id] = (int) $file->attachment_id;
             }
@@ -904,7 +911,9 @@ class DocumentWorkflowService
             if (!$edits->mayChangeAttachment($document, $attachment, $actor)) {
                 throw ValidationException::withMessages(['replacements' => $document->mayCorrect((int) $attachment->attachment_id) && !$attachment->isSuperseded()
                     ? "Only the person who uploaded {$attachment->file_name} can correct it."
-                    : "{$attachment->file_name} was not annotated, so it stays as it is. Correct only the annotated files."]);
+                    : ($document->return_type === Document::RETURN_SUPPORTING
+                        ? "{$attachment->file_name} stays as it is. Attach the missing file, or upload a new main document."
+                        : "{$attachment->file_name} was not annotated, so it stays as it is. Correct only the annotated files.")]);
             }
             if ($edits->hasDraftFor($document, (int) $attachment->attachment_id, $actor)) {
                 throw ValidationException::withMessages([
@@ -934,7 +943,8 @@ class DocumentWorkflowService
      * Returned for content correction, only the files the returner annotated change (Document::correctableFiles):
      * edited in the system, a corrected main file, or a corrected file in place of an annotated supporting file
      * ($replacements: supporting file id => file; the earlier one is kept as its earlier version). No new file is
-     * added. Returned for a missing supporting document, the new files are added and no existing file changes.
+     * added. Returned for a missing supporting document, the new files are added and/or the main document gets a new
+     * version (the uploader chooses, from the returner's reason); no existing supporting file changes.
      *
      * @param  \Illuminate\Http\UploadedFile[]  $files
      * @param  array<int, string|null>  $filesOcrText  the text read from each of $files in the browser (same keys)
@@ -958,19 +968,16 @@ class DocumentWorkflowService
         // (a corrected main file already uploaded as a new version since the return is the correction too)
         $replacedSinceReturn = $annotatedOnly && $document->mayCorrect('main') && $this->mainReplacedSinceReturn($document);
         if (!$paper && !$mainFile && $files === [] && $replacements === [] && !$hasDrafts && !$replacedSinceReturn) {
-            throw ValidationException::withMessages(['files' => $annotatedOnly
-                ? 'Correct at least one of the annotated files: edit it in the system, or upload its corrected file.'
-                : 'Attach the corrected file or at least one supporting file, or edit the document first.']);
-        }
-        // Returned for a missing supporting document: the correction brings it
-        if (!$paper && $document->return_type === Document::RETURN_SUPPORTING && $files === []) {
-            throw ValidationException::withMessages(['files' => 'Attach the missing supporting document.']);
+            throw ValidationException::withMessages(['files' => match (true) {
+                $annotatedOnly => 'Correct at least one of the annotated files: edit it in the system, or upload its corrected file.',
+                // Returned for a missing supporting document: it is attached, or a new main document is sent, or both
+                $document->return_type === Document::RETURN_SUPPORTING => 'Attach the missing supporting document, or upload a new main document.',
+                default => 'Attach the corrected file or at least one supporting file, or edit the document first.',
+            }]);
         }
         // Only the annotated files change: the main document only when it was annotated, and no new file
         if ($mainFile && !$document->mayCorrect('main')) {
-            throw ValidationException::withMessages(['main_file' => $document->return_type === Document::RETURN_SUPPORTING
-                ? 'This document was returned for a missing supporting document. Attach it; the main document stays as it is.'
-                : 'The main document was not annotated, so it stays as it is. Correct only the annotated files.']);
+            throw ValidationException::withMessages(['main_file' => 'The main document was not annotated, so it stays as it is. Correct only the annotated files.']);
         }
         if ($annotatedOnly && $files !== []) {
             throw ValidationException::withMessages(['files' => 'Only the annotated files can be corrected. New files are not added to a content correction.']);
