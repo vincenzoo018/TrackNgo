@@ -26,9 +26,6 @@ interface SignatureServiceInterface
     /** Signing details of each supporting file for the document page */
     public function presentAttachments(Document $document, $attachments);
 
-    /** A new version clears every signature: the supporting files' stamped copies are cleared too */
-    public function clearSupportingSignedCopies(Document $document): int;
-
     /**
      * Store the copy with the signatures stamped so far (built in the browser after each signature); a copy
      * carrying more signatures replaces the previous one. $signatureCount defaults to the signatures recorded;

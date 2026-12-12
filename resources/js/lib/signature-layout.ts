@@ -149,8 +149,12 @@ export type SignableAttachment = {
     kind?: string | null;
     /** A PDF, Word or photo file a signer may choose to sign */
     stampable?: boolean;
-    /** Signatures on it now (the signatories' current signatures that chose it) */
+    /** Signatures stamped on it, in signing order (kept while the file is unchanged, also across a new main version) */
     signature_ids?: number[];
+    /** The people whose signature it carries */
+    signed_by?: number[];
+    /** Its signatures that no signatory holds now (given before the main document's newer version), signatory-shaped */
+    earlier_signers?: any[];
     /** Someone chose to sign it before: "Sign & Approve" starts with it ticked */
     signed_before?: boolean;
     /** Equal to file_path once a finished document's signed copy has taken the original's place */
@@ -158,11 +162,13 @@ export type SignableAttachment = {
     signed_copy_signatures?: number;
 };
 
-/** The signatories whose current signature was stamped on this supporting file, in signing order */
+/** Everyone whose signature is stamped on this supporting file, in signing order (signatory-shaped) */
 export function signersOf(doc: any, attachment: SignableAttachment): any[] {
     const ids = new Set((attachment.signature_ids ?? []).map(Number));
+    const current = (doc.signatories ?? []).filter((s: any) => s.signed_at && ids.has(Number(s.signature_id ?? s.signature?.signature_id)));
 
-    return (doc.signatories ?? []).filter((s: any) => s.signed_at && ids.has(Number(s.signature_id ?? s.signature?.signature_id)));
+    return [...current, ...(attachment.earlier_signers ?? [])]
+        .sort((a: any, b: any) => new Date(a.signed_at).getTime() - new Date(b.signed_at).getTime());
 }
 
 /** Supporting files whose stamped copy is missing signatures given on them */

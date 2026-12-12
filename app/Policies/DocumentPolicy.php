@@ -72,6 +72,12 @@ class DocumentPolicy
             return Response::deny('This document is confidential. Only its sender and recipients can change it.');
         }
 
+        // Returned: only a main document that was sent back to be changed (content correction: the returner annotated it)
+        if (strtolower((string) $document->status) === 'returned' && !$document->mayCorrect('main')) {
+            return Response::deny($document->return_type === Document::RETURN_SUPPORTING
+                ? 'This document was returned for a missing supporting document. Attach it; the main document stays as it is.'
+                : 'The main document was not annotated, so it stays as it is. Correct only the annotated files.');
+        }
         if (strtolower((string) $document->status) === 'returned' && $document->isHeldBy($user)) {
             return Response::allow();
         }

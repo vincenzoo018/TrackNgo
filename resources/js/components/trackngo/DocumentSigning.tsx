@@ -72,8 +72,13 @@ export function SignatoriesPanel({
     onViewFile,
 }: SignatoriesPanelProps) {
     const summary = summarizeSignatures(doc);
-    // The supporting files each signature was also stamped on
-    const filesSignedWith = (signatureId: unknown) => attachments.filter((a) => (a.signature_ids ?? []).map(Number).includes(Number(signatureId)));
+    // The supporting files this signatory's signature is on (also one a file kept from before a new main version)
+    const filesSignedWith = (s: any) => {
+        const signatureId = Number(s.signature_id ?? s.signature?.signature_id);
+        const signer = Number(s.signature?.signed_by_user_id ?? s.user_id);
+
+        return attachments.filter((a) => (a.signature_ids ?? []).map(Number).includes(signatureId) || (a.signed_by ?? []).map(Number).includes(signer));
+    };
 
     if (!summary.required) {
         return (
@@ -132,10 +137,10 @@ export function SignatoriesPanel({
                                             Signature stamped{' '}
                                             {formatSigned(s.signed_at)}
                                         </p>
-                                        {filesSignedWith(s.signature_id ?? s.signature?.signature_id).length > 0 && (
+                                        {filesSignedWith(s).length > 0 && (
                                             <p className="mt-0.5 text-[12px] text-slate-500">
                                                 Also signed:{' '}
-                                                {filesSignedWith(s.signature_id ?? s.signature?.signature_id).map((a, i) => (
+                                                {filesSignedWith(s).map((a, i) => (
                                                     <span key={a.attachment_id}>
                                                         {i > 0 && ', '}
                                                         {onViewFile ? (

@@ -40,13 +40,20 @@ export function ReturnButton({ page }: { page: DocumentPage }) {
 export function ReturnedActions({ page, isHolder, rerouteLabel }: { page: DocumentPage; isHolder: boolean; rerouteLabel?: string }) {
     const { doc, users } = page;
 
+    // Returned for content correction: only the annotated files went back
+    const correctionNames: string[] = (doc.correction_files ?? []).map((f: any) => String(f.name));
+
     if (!isHolder) {
         return (
             <HolderStatusCard
                 variant="waiting"
                 title="Returned for Correction"
                 holder={describeHolder(doc, users)}
-                message={doc.return_type === 'supporting' ? 'Waiting for the missing supporting document.' : doc.return_type === 'content' ? 'Waiting for the annotated corrections.' : 'Waiting for the missing / corrected files to be uploaded.'}
+                message={doc.return_type === 'supporting'
+                    ? 'Waiting for the missing supporting document.'
+                    : correctionNames.length > 0
+                        ? `Waiting for corrections to ${correctionNames.join(', ')}.`
+                        : doc.return_type === 'content' ? 'Waiting for the annotated corrections.' : 'Waiting for the missing / corrected files to be uploaded.'}
             />
         );
     }
@@ -221,17 +228,34 @@ export function DocumentPageView({ page, role, backUrl, actionsTitle, actions, o
     const mySignatureIds = (doc.signatories || [])
         .filter((s: any) => s.signed_at && s.signature_id && String(s.signature?.signed_by_user_id ?? s.user_id) === me)
         .map((s: any) => Number(s.signature_id));
-    const signedByMe = signFiles.filter((f) => (f.signature_ids ?? []).some((id) => mySignatureIds.includes(Number(id)))).map((f) => f.attachment_id);
+    // ...also a file that kept my signature from before a new version of the main document
+    const signedByMe = signFiles
+        .filter((f) => (f.signature_ids ?? []).some((id) => mySignatureIds.includes(Number(id))) || (f.signed_by ?? []).map(String).includes(me))
+        .map((f) => f.attachment_id);
     // The main file's own name (the current version), shown first and locked in the Sign & Approve choice
     const mainFileName: string = doc.revision_info?.versions?.find((v: any) => v.is_current)?.file_name || doc.title || doc.reference_number;
     // Editing in the system: the reviewers' anchored comments guide it
     const anchoredComments: AnchoredComment[] = (page.comments || [])
         .filter((c: any) => c.is_anchored && c.quoted_text)
         .map((c: any) => ({ ...c, id: Number(c.id), user_id: Number(c.user_id), attachment_id: c.attachment_id ? Number(c.attachment_id) : null, page_number: c.page_number ? Number(c.page_number) : null, fixed_by: c.fixed_by ? Number(c.fixed_by) : null }));
-    // A content return needs the returner's own open annotations (DocumentWorkflowService::hasOpenAnnotation)
+    // A content return needs the returner's own open annotations on the files as they are now, and sends back only
+    // those files (DocumentWorkflowService::annotatedFiles: a note on an earlier version is about a replaced file;
+    // the digital copy counts as the main document)
+    const currentVersion = Number(doc.revision_info?.current) || 1;
+    const fileOf = (c: AnchoredComment) => (c.attachment_id ? page.attachments.find((a: any) => Number(a.attachment_id) === c.attachment_id) : null);
+    const onCurrentFile = (c: AnchoredComment) => {
+        const file = fileOf(c);
+        const version = (c as any).version_number;
+
+        return c.attachment_id ? Boolean(file) && (Boolean(file.kind) || !file.superseded_at) : !version || Number(version) === currentVersion;
+    };
     const myOpenAnnotations = anchoredComments
-        .filter((c) => String(c.user_id) === me && !c.fixed_at)
-        .map((c) => ({ quoted_text: String(c.quoted_text), comment: String(c.comment ?? '') }));
+        .filter((c) => String(c.user_id) === me && !c.fixed_at && onCurrentFile(c))
+        .map((c) => {
+            const file = fileOf(c);
+
+            return { quoted_text: String(c.quoted_text), comment: String(c.comment ?? ''), file: file && !file.kind ? String(file.file_name) : mainFileName };
+        });
     const editedFileName = (target: string) => target === 'main'
         ? `Main document: ${mainFileName}`
         : page.attachments.find((a: any) => String(a.attachment_id) === target)?.file_name ?? 'Supporting file';

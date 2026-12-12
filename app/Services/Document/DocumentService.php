@@ -382,7 +382,7 @@ class DocumentService implements DocumentServiceInterface
             'veto'                      => $this->workflowService->veto($document, $params['reasons'] ?? '', $actor, $ipAddress),
             'resubmit'                  => $this->workflowService->resubmit(
                 $document, $params['files'] ?? [], $params['note'] ?? null, $actor, $ipAddress, $params['main_file'] ?? null, $params['ocr_text'] ?? null,
-                $params['files_ocr_text'] ?? []
+                $params['files_ocr_text'] ?? [], $params['replacements'] ?? [], $params['replacements_ocr_text'] ?? []
             ),
             default                     => throw new \InvalidArgumentException("Unknown workflow action: {$action}"),
         };

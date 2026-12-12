@@ -42,7 +42,8 @@ class DocumentEditService
     ) {}
 
     /**
-     * The files this person may edit now: only while the document is returned to them, and only files they uploaded
+     * The files this person may edit now: only while the document is returned to them, only files they uploaded, and,
+     * when it was returned for content correction, only the files the returner annotated
      *
      * @return list<array{target: string, name: string, type: string, attachment_id: ?int}>
      */
@@ -155,7 +156,13 @@ class DocumentEditService
 
     public function hasMainDraft(Document $document, User $user): bool
     {
-        return $this->draftQuery($document, null)->where('user_id', $user->id)->exists();
+        return $this->hasDraftFor($document, null, $user);
+    }
+
+    /** A draft of this file (null: the main document) */
+    public function hasDraftFor(Document $document, ?int $attachmentId, User $user): bool
+    {
+        return $this->draftQuery($document, $attachmentId)->where('user_id', $user->id)->exists();
     }
 
     /**
@@ -289,7 +296,9 @@ class DocumentEditService
     {
         if ($target === 'main') {
             if (!$this->mayEditMain($document, $user)) {
-                throw new AuthorizationException('Only the person who uploaded this document can edit it, while it is returned to them.');
+                throw new AuthorizationException($this->isReturnedTo($document, $user) && !$document->mayCorrect('main')
+                    ? 'The main document was not annotated, so it stays as it is. Only the annotated files can be edited.'
+                    : 'Only the person who uploaded this document can edit it, while it is returned to them.');
             }
 
             return [null, (string) $document->attachment_path];
@@ -302,7 +311,9 @@ class DocumentEditService
             abort(404, 'That file is not part of this document.');
         }
         if (!$this->mayEditAttachment($document, $attachment, $user)) {
-            throw new AuthorizationException('Only the person who uploaded this file can edit it, while the document is returned to them.');
+            throw new AuthorizationException($this->isReturnedTo($document, $user) && !$document->mayCorrect((int) $attachment->attachment_id)
+                ? 'This file was not annotated, so it stays as it is. Only the annotated files can be edited.'
+                : 'Only the person who uploaded this file can edit it, while the document is returned to them.');
         }
 
         return [$attachment, (string) $attachment->file_path];
@@ -326,14 +337,24 @@ class DocumentEditService
             && Gate::forUser($user)->allows('createRevision', $document);
     }
 
-    /**
-     * A supporting file: the person who uploaded it (or whoever holds the document in place of an uploader whose
-     * account was deactivated), while the document is returned to them; never an earlier version or the digital copy
-     */
+    /** A supporting file this person may edit in the system now (see mayChangeAttachment), of a type the editor handles */
     private function mayEditAttachment(Document $document, DocumentAttachment $attachment, User $user): bool
     {
+        return in_array(self::extension($attachment->file_path), self::EDITABLE_EXTENSIONS, true)
+            && $this->mayChangeAttachment($document, $attachment, $user);
+    }
+
+    /**
+     * A supporting file may be changed (edited, or a corrected file sent in its place) by the person who uploaded it
+     * (or whoever holds the document in place of an uploader whose account was deactivated), while the document is
+     * returned to them, and only when it is one of the files sent back (Document::mayCorrect: the annotated ones);
+     * never an earlier version or the digital copy
+     */
+    public function mayChangeAttachment(Document $document, DocumentAttachment $attachment, User $user): bool
+    {
         if (!$this->isReturnedTo($document, $user) || $attachment->kind !== null || $attachment->isSuperseded()
-            || !in_array(self::extension($attachment->file_path), self::EDITABLE_EXTENSIONS, true)) {
+            || (int) $attachment->document_id !== (int) $document->document_id
+            || !$document->mayCorrect((int) $attachment->attachment_id)) {
             return false;
         }
         if ((int) $attachment->user_id === (int) $user->id) {
@@ -342,6 +363,47 @@ class DocumentEditService
         $owner = User::find($attachment->user_id);
 
         return !$owner || !$owner->is_active;
+    }
+
+    /**
+     * Returned for content correction: the files sent back (the ones the returner annotated), each with whether this
+     * person may change it. Null when the return does not limit the files.
+     *
+     * @return list<array{target: string, attachment_id: ?int, name: string, is_main: bool, can_change: bool}>|null
+     */
+    public function correctionFiles(Document $document, User $user): ?array
+    {
+        $targets = $document->return_type === Document::RETURN_CONTENT ? $document->correctableFiles() : null;
+        if ($targets === null) {
+            return null;
+        }
+
+        $attachments = DocumentAttachment::where('document_id', $document->document_id)
+            ->whereIn('attachment_id', array_filter($targets, 'is_int'))
+            ->get()
+            ->keyBy('attachment_id');
+        $files = [];
+        foreach ($targets as $target) {
+            if ($target === 'main') {
+                $files[] = [
+                    'target'        => 'main',
+                    'attachment_id' => null,
+                    'name'          => $this->mainFileName($document),
+                    'is_main'       => true,
+                    'can_change'    => $this->isReturnedTo($document, $user) && Gate::forUser($user)->allows('createRevision', $document),
+                ];
+            } elseif ($attachment = $attachments->get($target)) {
+                $files[] = [
+                    'target'        => (string) $target,
+                    'attachment_id' => (int) $target,
+                    'name'          => $attachment->file_name,
+                    'is_main'       => false,
+                    'can_change'    => $this->mayChangeAttachment($document, $attachment, $user),
+                ];
+            }
+        }
+
+        return $files;
     }
 
     /** @return Collection<int, DocumentAttachment> */

@@ -7,7 +7,7 @@ import { DigitalCopyCard } from '@/components/trackngo/DigitalCopyCard';
 import DiscussionAuditTimeline from '@/components/trackngo/DiscussionAuditTimeline';
 import { currentAttachmentId } from '@/components/trackngo/document-edit-shared';
 import { ComplianceActions, DocumentCompliancePanel } from '@/components/trackngo/DocumentCompliancePanel';
-import { DocumentCorrectionModal, findReturner } from '@/components/trackngo/DocumentCorrectionModal';
+import { correctionSentMessage, DocumentCorrectionModal, findReturner } from '@/components/trackngo/DocumentCorrectionModal';
 import { DocumentMetadataModal } from '@/components/trackngo/DocumentMetadataModal';
 import { DocumentRevisionModal } from '@/components/trackngo/DocumentRevisionModal';
 import { SignatoriesPanel, summarizeSignatures } from '@/components/trackngo/DocumentSigning';
@@ -550,6 +550,12 @@ export function DocumentDetailView({
                                     {doc.return_type === 'supporting' ? 'Returned for a Missing Supporting Document' : doc.return_type === 'content' ? 'Returned for Content Correction' : 'Document Returned for Correction'} by {findReturner(doc)}
                                 </p>
                                 <p className="mt-0.5 text-[13px] text-rose-800">Reason: {doc.return_reason || 'Missing files or corrections required.'}</p>
+                                {/* Content correction: only the annotated files went back */}
+                                {(doc.correction_files?.length ?? 0) > 0 && (
+                                    <p className="mt-0.5 text-[13px] text-rose-800">
+                                        Files to correct: <span className="font-medium">{doc.correction_files.map((f: any) => f.name).join(', ')}</span>
+                                    </p>
+                                )}
                                 {!canCorrect && (
                                     <p className="mt-1 text-[12px] text-rose-700">
                                         {isPaper
@@ -998,8 +1004,10 @@ export function DocumentDetailView({
                 onClose={() => onCorrectionOpenChange(false)}
                 document={doc}
                 returnReason={doc.return_reason}
+                comments={comments}
                 onSuccess={() => {
-                    showToast(`Correction submitted and sent back to ${findReturner(doc)}.`);
+                    // A routed document goes to the first person to re-check it, the older flow back to the returner
+                    showToast(correctionSentMessage(doc));
                     router.reload({ only: ['dbDocument', 'dbAuditTrail', 'dbComments', 'dbAttachments'] });
                 }}
             />
