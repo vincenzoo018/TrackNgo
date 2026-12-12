@@ -20,9 +20,11 @@ import type { SignableAttachment } from '@/lib/signature-layout';
 // The editor (PDF / Word editing, OCR) is fetched only for a returned document its uploader can edit
 const DocumentEditor = lazy(() => import('@/components/trackngo/DocumentEditor').then((m) => ({ default: m.DocumentEditor })));
 
-/** The supporting files a signer may choose to sign (PDF, Word, photos; never the digital copy) */
+/** The files a signer may choose to sign besides the main document: supporting PDF, Word and photo files, then the digital copy */
 export function signableFiles(attachments: any[] = []): SignableAttachment[] {
-    return attachments.filter((a) => a?.stampable && a.file_path);
+    const files = attachments.filter((a) => a?.stampable && a.file_path);
+
+    return [...files.filter((a) => a.kind !== 'digital_copy'), ...files.filter((a) => a.kind === 'digital_copy')];
 }
 
 export function ReturnButton({ page }: { page: DocumentPage }) {
@@ -59,10 +61,10 @@ export function ReturnedActions({ page, isHolder, rerouteLabel }: { page: Docume
     }
 
     // Only the files they uploaded can be edited in the system; edits are drafts until resubmitted. A return for a
-    // missing supporting document asks for a new file, not for edits
+    // missing supporting document lets them change the main document too (the server lists only that one)
     const drafts: any[] = doc.edit_info?.drafts ?? [];
     const missingSupporting = doc.return_type === 'supporting';
-    const editable: any[] = missingSupporting && drafts.length === 0 ? [] : (doc.edit_info?.files ?? []);
+    const editable: any[] = doc.edit_info?.files ?? [];
 
     return (
         <>

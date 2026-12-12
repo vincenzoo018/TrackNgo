@@ -31,6 +31,9 @@ export default function MayorFinalApproval() {
         !['approved', 'vetoed', 'completed', 'archived', 'returned'].includes(statusOf(doc));
     // Sent: documents the Mayor filed (internal memos, requests, paper slips), wherever they are now
     const isSentByMe = (doc: any) => String(doc.submitted_by) === String(authUser?.id);
+    // Ongoing: every document in the list that is not finished yet (with the Mayor, on its way to him, or moved on),
+    // as on the Department Heads' list
+    const isOngoing = (doc: any) => !['approved', 'completed', 'released', 'vetoed', 'archived'].includes(statusOf(doc));
     // Received: waiting with / accepted by the Mayor (the current holder), as on the Department Heads' list
     const isReceivedByMe = (doc: any) => isCurrentHolder(doc, authUser) &&
         ['received', 'accepted', 'sent', 'endorsed', 'pending', 'registered'].includes(statusOf(doc));
@@ -85,6 +88,7 @@ export default function MayorFinalApproval() {
                 tabs={[
                     { id: 'received', label: 'Received', match: isReceivedByMe },
                     { id: 'sent', label: 'Sent', match: isSentByMe },
+                    { id: 'ongoing', label: 'Ongoing', match: isOngoing },
                     // Approved / completed documents: the Archived page in the sidebar (an "Approved" tab here repeated it)
                 ]}
                 rowNote={(doc) => {
@@ -92,8 +96,8 @@ export default function MayorFinalApproval() {
                         return <span className="mt-1 block text-[11px] font-medium text-amber-700">Waiting to be routed</span>;
                     }
 
-                    // Where a document the Mayor sent is now
-                    if (isSentByMe(doc) && !isClosedStatus(doc.status) && !isCurrentHolder(doc, authUser)) {
+                    // Where an unfinished document is now, when it is not with the Mayor
+                    if (isOngoing(doc) && !isClosedStatus(doc.status) && !isCurrentHolder(doc, authUser)) {
                         return (
                             <span className="mt-1 block max-w-[220px] truncate text-[11px] text-slate-500" title={describeHolder(doc, users)}>
                                 With {describeHolder(doc, users)}

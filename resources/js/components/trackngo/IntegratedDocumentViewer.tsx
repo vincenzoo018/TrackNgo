@@ -30,7 +30,7 @@ import type { DigitalCopySaveMode, DigitalCopySaveResult } from '@/components/tr
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
 import { SignatureStampLayer } from '@/components/trackngo/SignatureStampLayer';
 import { csrfHeaders } from '@/lib/csrf';
-import { extractTextFromUrl, readPdfArea } from '@/lib/ocr';
+import { extractTextFromUrl, pageHasPicture, readPdfArea, readPictureArea } from '@/lib/ocr';
 // Legacy PDF.js build with the bundled worker (see lib/pdfjs.ts)
 import * as pdfjsLib from '@/lib/pdfjs';
 import { A4, photoSignatureBand } from '@/lib/signature-layout';
@@ -106,8 +106,9 @@ export interface IntegratedDocumentViewerProps {
      */
     highlights?: string[];
     /**
-     * Area OCR → "Save to document": keeps the checked text of the shown page in the document's digital copy (Word).
-     * Resolves with the outcome to show. Omitted where it is not allowed (or for files other than the document).
+     * Area OCR → "Save to document": keeps the checked text of the shown page in the shown file's digital copy (Word).
+     * Resolves with the outcome to show. Omitted where it is not allowed; offered only when the box was on a scan or
+     * photo (a page showing a large picture, or a picture file), never on a typed PDF or a Word file.
      */
     onSaveDigitalCopy?: (pageNumber: number, text: string, mode: DigitalCopySaveMode) => Promise<DigitalCopySaveResult>;
     /** Pages already in the digital copy: saving one of them again asks Add below or Replace */
@@ -129,6 +130,106 @@ export type FileChanges =
 
 /** Text compared without case or whitespace (PDF text layers split words and lines unpredictably) */
 const compact = (value: string) => value.toLowerCase().replace(/\s+/g, '');
+
+/** An Area OCR box in screen (client) coordinates */
+type ClientBox = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * Area OCR on a picture (a photo, a picture inside a Word file): the part of the <img> inside the box, cut from the
+ * picture at its own resolution (small parts enlarged so the letters are big enough to read, huge ones capped).
+ */
+function cropPicture(img: HTMLImageElement, box: ClientBox): HTMLCanvasElement | null {
+    const r = img.getBoundingClientRect();
+    const left = Math.max(r.left, box.left);
+    const top = Math.max(r.top, box.top);
+    const right = Math.min(r.right, box.right);
+    const bottom = Math.min(r.bottom, box.bottom);
+
+    if (right - left < 12 || bottom - top < 12 || !img.naturalWidth || !r.width || !r.height) {
+        return null;
+    }
+
+    const sx = img.naturalWidth / r.width;
+    const sy = img.naturalHeight / r.height;
+    const w = (right - left) * sx;
+    const h = (bottom - top) * sy;
+    const enlarge = Math.min(3, Math.max(1, 1600 / Math.max(w, h)));
+    const factor = enlarge * Math.min(1, Math.sqrt(12_000_000 / (w * h * enlarge * enlarge)));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * factor));
+    canvas.height = Math.max(1, Math.round(h * factor));
+    const ctx = canvas.getContext('2d');
+
+    if (!ctx) {
+        return null;
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, (left - r.left) * sx, (top - r.top) * sy, w, h, 0, 0, canvas.width, canvas.height);
+
+    return canvas;
+}
+
+/**
+ * Area OCR on a Word file: the words shown inside the box, taken exactly from the file's text (no OCR needed), one
+ * entry per paragraph or table cell. A word split over two runs (a formatting change inside it) stays one word.
+ */
+function wordsInBox(container: HTMLElement, box: ClientBox): { top: number; left: number; text: string }[] {
+    const blocks = new Map<Element, { top: number; left: number; words: string[]; glue: boolean }>();
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        const parent = node.parentElement;
+
+        if (!parent || !node.data.trim()) {
+            continue;
+        }
+
+        const pr = parent.getBoundingClientRect();
+
+        if (pr.bottom < box.top || pr.top > box.bottom || pr.right < box.left || pr.left > box.right) {
+            continue;
+        }
+
+        const block = parent.closest('p, li, td, th, h1, h2, h3, h4, h5, h6') ?? parent;
+        let entry = blocks.get(block);
+
+        for (const match of node.data.matchAll(/\S+/g)) {
+            const start = match.index ?? 0;
+            range.setStart(node, start);
+            range.setEnd(node, start + match[0].length);
+            const r = range.getBoundingClientRect();
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+
+            if (cx < box.left || cx > box.right || cy < box.top || cy > box.bottom) {
+                if (entry) {
+                    entry.glue = false;
+                }
+
+                continue;
+            }
+
+            if (!entry) {
+                entry = { top: r.top, left: r.left, words: [], glue: false };
+                blocks.set(block, entry);
+            }
+
+            if (start === 0 && entry.glue && entry.words.length > 0) {
+                entry.words[entry.words.length - 1] += match[0];
+            } else {
+                entry.words.push(match[0]);
+            }
+
+            entry.glue = start + match[0].length === node.data.length;
+        }
+    }
+
+    return Array.from(blocks.values()).map((b) => ({ top: b.top, left: b.left, text: b.words.join(' ') }));
+}
 
 /** Marks the text-layer spans that belong to a commented passage */
 function markSavedHighlights(layer: HTMLElement | null, quotes: string[]): void {
@@ -447,6 +548,8 @@ export default function IntegratedDocumentViewer({
         x: number;
         y: number;
         width: number;
+        /** The pill's furthest left position that still fits on the page */
+        maxLeft: number;
     } | null>(null);
 
     // Area Selection State
@@ -460,11 +563,16 @@ export default function IntegratedDocumentViewer({
     const [areaOcrRun, setAreaOcrRun] = useState(0);
     // The page the last Area OCR box was read from
     const [areaOcrPage, setAreaOcrPage] = useState(1);
+    // The last Area OCR box was on a scan or photo: only then can its text go into the file's digital copy
+    const [areaOcrScanned, setAreaOcrScanned] = useState(false);
     const [isAreaScanning, setIsAreaScanning] = useState<boolean>(false);
 
     // References
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const overlayRef = useRef<HTMLDivElement>(null);
+    // The Word file / picture shown (Text Select and Area OCR work over them as over a PDF page)
+    const stageRef = useRef<HTMLDivElement>(null);
+    const imageRef = useRef<HTMLImageElement>(null);
     // Selectable text over the rendered PDF page (PDF.js text layer); nothing on it is highlighted until commented
     const textLayerRef = useRef<HTMLDivElement>(null);
     const textLayerTaskRef = useRef<{ cancel: () => void } | null>(null);
@@ -488,6 +596,8 @@ export default function IntegratedDocumentViewer({
         setScale(DEFAULT_SCALE);
         setPageTextItems([]);
         setViewMode('document');
+        setSelectionBox(null);
+        setActiveInlineSelection(null);
     }, [url]);
 
     // "Go to signatures": once the file is loaded, show its last page and scroll to the bottom, where the
@@ -655,6 +765,8 @@ export default function IntegratedDocumentViewer({
                 });
 
                 if (!cancelled) {
+                    // Each page of the Word file is its own section: the page buttons move between them
+                    setNumPages(Math.max(1, docxContainerRef.current?.querySelectorAll('section.docx').length ?? 1));
                     markLoaded(url);
                 }
             } catch (err: any) {
@@ -996,7 +1108,8 @@ export default function IntegratedDocumentViewer({
         // Focus stays in the viewer (not the page), so Ctrl+F opens this search again
         from?.closest<HTMLElement>('[data-document-viewer]')?.focus({ preventScroll: true });
     };
-    const canSearch = isPdf || kind === 'docx' || hasOcrText;
+    // Find is on every PDF, Word file and picture (a picture is searched in its text once Scan Text has read it)
+    const canSearch = canZoom || hasOcrText;
     const searchStatus = !searchTarget
         ? 'Use Scan Text first to search this file'
         : searching
@@ -1043,9 +1156,24 @@ export default function IntegratedDocumentViewer({
         }
     };
 
+    // The file's text for Copy / Export: the text read by OCR, else the Word file's own text, else the PDF page's text
+    const documentText = (): string => {
+        if (ocrText && ocrText.trim()) {
+            return ocrText;
+        }
+
+        if (kind === 'docx') {
+            return (docxContainerRef.current?.innerText ?? '').trim();
+        }
+
+        return pageTextItems.map(i => i.str).join(' ');
+    };
+    const hasDocumentText = hasOcrText || (isPdf && pageTextItems.length > 0) || (kind === 'docx' && loadedCurrent && !loadError);
+    const canCopy = hasDocumentText || Boolean(activeInlineSelection) || Boolean(selectedText);
+
     // Copy Handler: Copies selected text if available, otherwise copies all recognized OCR text
     const handleCopyAction = () => {
-        const textToCopy = activeInlineSelection?.text || selectedText || ocrText || pageTextItems.map(i => i.str).join(' ');
+        const textToCopy = activeInlineSelection?.text || selectedText || documentText();
 
         if (!textToCopy) {
             return;
@@ -1058,7 +1186,7 @@ export default function IntegratedDocumentViewer({
 
     // Export Handlers
     const handleExportTxt = () => {
-        const textToExport = ocrText || pageTextItems.map(i => i.str).join('\n') || 'No OCR text available.';
+        const textToExport = documentText() || 'No OCR text available.';
         const blob = new Blob([textToExport], { type: 'text/plain;charset=utf-8' });
         const blobUrl = URL.createObjectURL(blob);
         const link = document.createElement('a');
@@ -1071,13 +1199,14 @@ export default function IntegratedDocumentViewer({
     };
 
     const handleExportJson = () => {
-        const words = ocrText ? ocrText.split(/\s+/).filter(Boolean) : pageTextItems.map(i => i.str);
+        const text = documentText();
+        const words = text.split(/\s+/).filter(Boolean);
         const data = {
             documentTitle: fileName,
             documentId: documentId || null,
             pageCount: numPages,
             currentPage: pageNumber,
-            extractedText: ocrText || pageTextItems.map(i => i.str).join(' '),
+            extractedText: text,
             wordCount: words.length,
             recognizedRegionsCount: pageTextItems.length,
             exportedAt: new Date().toISOString(),
@@ -1123,8 +1252,100 @@ export default function IntegratedDocumentViewer({
 
         const rect = selection.getRangeAt(0).getBoundingClientRect();
         const origin = box.getBoundingClientRect();
-        setActiveInlineSelection({ text, x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width });
+        setActiveInlineSelection({ text, x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, maxLeft: origin.width - 260 });
         onTextSelect?.(text);
+    };
+
+    // Word file: the same Copy / Comment pill over the text the viewer highlighted
+    const handleDocxTextSelection = () => {
+        if (mode !== 'text') {
+            return;
+        }
+
+        const selection = window.getSelection();
+        const text = selection?.toString().replace(/\s+/g, ' ').trim() || '';
+        const box = stageRef.current;
+
+        if (!selection || !text || !box || selection.rangeCount === 0 || !docxContainerRef.current?.contains(selection.anchorNode)) {
+            return;
+        }
+
+        const rect = selection.getRangeAt(0).getBoundingClientRect();
+        const origin = box.getBoundingClientRect();
+        setActiveInlineSelection({ text, x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, maxLeft: origin.width - 260 });
+        onTextSelect?.(text);
+    };
+
+    // Word file: its pages are sections one under the other; the page buttons scroll to one, scrolling updates the number
+    const docxSections = () => Array.from(docxContainerRef.current?.querySelectorAll<HTMLElement>('section.docx') ?? []);
+    const trackDocxPage = () => {
+        const box = scrollBoxRef.current;
+
+        if (!box || kind !== 'docx' || viewMode !== 'document') {
+            return;
+        }
+
+        const line = box.getBoundingClientRect().top + box.clientHeight / 3;
+        let current = 1;
+        docxSections().forEach((section, i) => {
+            if (section.getBoundingClientRect().top <= line) {
+                current = i + 1;
+            }
+        });
+
+        if (current !== pageNumber) {
+            setPageNumber(current);
+        }
+    };
+    const goToPage = (target: number) => {
+        const next = Math.min(numPages, Math.max(1, target));
+
+        if (kind === 'docx') {
+            const section = docxSections()[next - 1];
+            const box = scrollBoxRef.current;
+
+            if (section && box) {
+                box.scrollTo({ top: section.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 12, behavior: 'smooth' });
+            }
+        }
+
+        setPageNumber(next);
+    };
+
+    // Word file, Area OCR: the file's own words inside the box, plus OCR of any picture in it (a pasted scan), top to bottom
+    const readDocxArea = async (box: ClientBox): Promise<string> => {
+        const container = docxContainerRef.current;
+
+        if (!container) {
+            return '';
+        }
+
+        const pieces = wordsInBox(container, box);
+        const pictures = Array.from(container.querySelectorAll('img'))
+            .map((img) => {
+                const r = img.getBoundingClientRect();
+
+                return { canvas: cropPicture(img, box), top: Math.max(r.top, box.top), left: Math.max(r.left, box.left) };
+            })
+            .filter((p): p is { canvas: HTMLCanvasElement; top: number; left: number } => p.canvas !== null);
+
+        for (const picture of pictures) {
+            try {
+                const text = (await readPictureArea(picture.canvas)).trim();
+
+                if (text) {
+                    pieces.push({ top: picture.top, left: picture.left, text });
+                }
+            } finally {
+                picture.canvas.width = 0;
+                picture.canvas.height = 0;
+            }
+        }
+
+        return pieces
+            .sort((a, b) => (Math.abs(a.top - b.top) < 4 ? a.left - b.left : a.top - b.top))
+            .map((p) => p.text)
+            .join('\n\n');
     };
 
     // Area Selection Mouse Handlers
@@ -1185,26 +1406,62 @@ export default function IntegratedDocumentViewer({
     };
 
     // Area OCR: the box drawn on the page is read from the file itself at up to 300 dpi (not from the screen), cleaned,
-    // its curved lines straightened, and shown as paragraphs to correct, copy or download (see readPdfArea)
+    // its curved lines straightened, and shown as paragraphs to correct, copy or download (see readPdfArea). A Word
+    // file gives its own words (and OCR of pictures in it); a photo is read from the picture at its full resolution.
+    // Only text from a scan or photo can be saved to the file's digital copy: typed files are already digital.
     const handleRunOcrOnArea = async () => {
-        if (!selectionBox || !pdfDocRef.current) {
+        if (!selectionBox || (isPdf && !pdfDocRef.current)) {
             return;
         }
 
         setIsAreaScanning(true);
         setAreaOcrNotice(null);
         let extracted = '';
+        let scanned = false;
         // The page the box was drawn on (kept for "Save to document", even if the page changes while reading)
-        const scannedPage = pageNumber;
+        let scannedPage = pageNumber;
 
         try {
-            const page = await pdfDocRef.current.getPage(scannedPage);
-            const viewport = page.getViewport({ scale });
-            const [ax, ay] = viewport.convertToPdfPoint(selectionBox.x, selectionBox.y);
-            const [bx, by] = viewport.convertToPdfPoint(selectionBox.x + selectionBox.width, selectionBox.y + selectionBox.height);
-            extracted = await readPdfArea(page, {
-                x0: Math.min(ax, bx), y0: Math.min(ay, by), x1: Math.max(ax, bx), y1: Math.max(ay, by),
-            });
+            if (isPdf && pdfDocRef.current) {
+                const page = await pdfDocRef.current.getPage(scannedPage);
+                const viewport = page.getViewport({ scale });
+                const [ax, ay] = viewport.convertToPdfPoint(selectionBox.x, selectionBox.y);
+                const [bx, by] = viewport.convertToPdfPoint(selectionBox.x + selectionBox.width, selectionBox.y + selectionBox.height);
+                extracted = await readPdfArea(page, {
+                    x0: Math.min(ax, bx), y0: Math.min(ay, by), x1: Math.max(ax, bx), y1: Math.max(ay, by),
+                });
+                scanned = photoPage || await pageHasPicture(page);
+            } else {
+                const origin = overlayRef.current?.getBoundingClientRect();
+
+                if (origin) {
+                    const box: ClientBox = {
+                        left: origin.left + selectionBox.x,
+                        top: origin.top + selectionBox.y,
+                        right: origin.left + selectionBox.x + selectionBox.width,
+                        bottom: origin.top + selectionBox.y + selectionBox.height,
+                    };
+
+                    if (kind === 'docx') {
+                        const index = docxSections().findIndex((s) => s.getBoundingClientRect().bottom >= box.top);
+                        scannedPage = index >= 0 ? index + 1 : pageNumber;
+                        extracted = await readDocxArea(box);
+                    } else if (kind === 'image' && imageRef.current) {
+                        scannedPage = 1;
+                        scanned = true;
+                        const canvas = cropPicture(imageRef.current, box);
+
+                        if (canvas) {
+                            try {
+                                extracted = await readPictureArea(canvas);
+                            } finally {
+                                canvas.width = 0;
+                                canvas.height = 0;
+                            }
+                        }
+                    }
+                }
+            }
         } catch (err) {
             console.error('Area OCR failed:', err);
         }
@@ -1219,6 +1476,7 @@ export default function IntegratedDocumentViewer({
 
         setAreaOcrRun((run) => run + 1);
         setAreaOcrPage(scannedPage);
+        setAreaOcrScanned(scanned);
         setAreaOcrResult(extracted);
         onTextSelect?.(extracted);
     };
@@ -1302,7 +1560,7 @@ export default function IntegratedDocumentViewer({
         )}>
             {/* Left Controls: View, Page Navigation, Zoom & Selection Mode */}
             <div className="flex flex-wrap items-center gap-2">
-                {hasFileStage && hasOcrText && (
+                {hasFileStage && (
                     <div className="flex items-center bg-white border border-slate-200 rounded-[6px] shadow-2xs p-0.5">
                         <button type="button" onClick={() => setViewMode('document')} className={segmentButton(viewMode === 'document')} title="Show the original file">
                             Document
@@ -1313,11 +1571,11 @@ export default function IntegratedDocumentViewer({
                     </div>
                 )}
 
-                {isPdf && showDocumentTools && (
+                {hasFileStage && showDocumentTools && (
                     <div className="flex items-center bg-white border border-slate-200 rounded-[6px] shadow-2xs px-1 py-0.5">
                         <button
                             type="button"
-                            onClick={() => setPageNumber(p => Math.max(1, p - 1))}
+                            onClick={() => goToPage(pageNumber - 1)}
                             disabled={pageNumber <= 1}
                             className="p-1 rounded-[4px] text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                             title="Previous Page"
@@ -1329,7 +1587,7 @@ export default function IntegratedDocumentViewer({
                         </span>
                         <button
                             type="button"
-                            onClick={() => setPageNumber(p => Math.min(numPages, p + 1))}
+                            onClick={() => goToPage(pageNumber + 1)}
                             disabled={pageNumber >= numPages}
                             className="p-1 rounded-[4px] text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                             title="Next Page"
@@ -1368,7 +1626,7 @@ export default function IntegratedDocumentViewer({
                     </div>
                 )}
 
-                {isPdf && showDocumentTools && (
+                {hasFileStage && showDocumentTools && (
                     <div className="flex items-center bg-white border border-slate-200 rounded-[6px] shadow-2xs p-0.5">
                         <button
                             type="button"
@@ -1440,19 +1698,20 @@ export default function IntegratedDocumentViewer({
                     </button>
                 )}
 
-                {(isPdf || hasOcrText) && (
+                {(hasFileStage || hasOcrText) && (
                     <button
                         type="button"
                         onClick={handleCopyAction}
-                        className={toolButton}
-                        title={activeInlineSelection ? `Copy selected: "${activeInlineSelection.text}"` : "Copy all recognized OCR text"}
+                        disabled={!canCopy}
+                        className={cn(toolButton, "disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100")}
+                        title={activeInlineSelection ? `Copy selected: "${activeInlineSelection.text}"` : canCopy ? "Copy the document text" : "Use Scan Text first to copy this file's text"}
                     >
                         {copiedText ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5 text-slate-500" />}
                         <span className={copiedText ? 'text-emerald-700' : undefined}>{copiedText ? 'Copied' : 'Copy'}</span>
                     </button>
                 )}
 
-                {(isPdf || hasOcrText || canDownload) && (
+                {(hasFileStage || hasOcrText || canDownload) && (
                     <div className="relative">
                         <button
                             type="button"
@@ -1469,12 +1728,14 @@ export default function IntegratedDocumentViewer({
                             <>
                                 <div className="fixed inset-0 z-40" onClick={() => setIsExportOpen(false)} />
                                 <div className="absolute right-0 top-full mt-1.5 z-50 w-56 rounded-[8px] border border-slate-200 bg-white p-1.5 shadow-xl text-[14px]">
-                                    {(isPdf || hasOcrText) && (
+                                    {(hasFileStage || hasOcrText) && (
                                         <>
                                             <button
                                                 type="button"
                                                 onClick={handleExportTxt}
-                                                className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-slate-700 hover:bg-slate-100 transition-colors font-medium text-[13px]"
+                                                disabled={!hasDocumentText}
+                                                title={hasDocumentText ? undefined : "Use Scan Text first to export this file's text"}
+                                                className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-slate-700 hover:bg-slate-100 transition-colors font-medium text-[13px] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
                                             >
                                                 <FileText className="h-4 w-4 text-slate-500" />
                                                 Export as Text (.txt)
@@ -1482,7 +1743,9 @@ export default function IntegratedDocumentViewer({
                                             <button
                                                 type="button"
                                                 onClick={handleExportJson}
-                                                className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-slate-700 hover:bg-slate-100 transition-colors font-medium text-[13px]"
+                                                disabled={!hasDocumentText}
+                                                title={hasDocumentText ? undefined : "Use Scan Text first to export this file's text"}
+                                                className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-slate-700 hover:bg-slate-100 transition-colors font-medium text-[13px] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
                                             >
                                                 <FileDown className="h-4 w-4 text-slate-500" />
                                                 Export as JSON (.json)
@@ -1522,20 +1785,170 @@ export default function IntegratedDocumentViewer({
         </div>
     );
 
+    // Area OCR selection (and the Copy / Comment pill above selected text): over the PDF page, the Word file or the picture
+    const renderAreaOverlay = () => (
+        <div
+            ref={overlayRef}
+            className={cn(
+                "absolute inset-0 z-10",
+                mode === 'area' ? "cursor-crosshair" : "pointer-events-none"
+            )}
+            onMouseDown={handleOverlayMouseDown}
+            onMouseMove={handleOverlayMouseMove}
+            onMouseUp={handleOverlayMouseUp}
+            onMouseLeave={handleOverlayMouseUp}
+        >
+            {/* Scanning Laser Animation Beam */}
+            {isScanning && (
+                <div
+                    className="absolute inset-x-0 h-1 bg-gradient-to-r from-transparent via-blue-500 to-transparent shadow-[0_0_18px_rgba(59,130,246,0.95)] z-30 pointer-events-none"
+                    style={{
+                        animation: 'scanLaser 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite',
+                    }}
+                />
+            )}
+
+            {/* Floating Contextual Action Pill (Anchored directly over/under selected text) */}
+            {activeInlineSelection && (
+                <div
+                    style={{
+                        left: `${Math.max(10, Math.min(activeInlineSelection.x, activeInlineSelection.maxLeft))}px`,
+                        top: `${Math.max(10, activeInlineSelection.y - 42)}px`,
+                    }}
+                    className="pointer-events-auto absolute z-30 flex items-center gap-1.5 bg-slate-900/95 text-white rounded-[8px] p-1.5 shadow-2xl whitespace-nowrap text-[13px]"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onMouseUp={(e) => e.stopPropagation()}
+                >
+                    <span className="max-w-[140px] truncate pl-1.5 pr-2 border-r border-slate-700 text-amber-300 font-semibold text-[12px]">
+                        {activeInlineSelection.text}
+                    </span>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            navigator.clipboard.writeText(activeInlineSelection.text);
+                            setCopiedText(true);
+                            setTimeout(() => setCopiedText(false), 2000);
+                        }}
+                        className="flex items-center gap-1 rounded-[6px] px-2 py-1 text-[12px] font-medium hover:bg-slate-800 text-slate-200 transition-colors"
+                        title="Copy selected text"
+                    >
+                        {copiedText ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedText ? 'Copied' : 'Copy'}</span>
+                    </button>
+
+                    {onAddAnchoredComment && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                onAddAnchoredComment(activeInlineSelection.text);
+                            }}
+                            className="flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-[12px] font-medium bg-[var(--tng-blue-600)] hover:bg-[var(--tng-blue-700)] text-white transition-colors"
+                            title="Comment on this text"
+                        >
+                            <MessageSquareQuote className="h-3 w-3" />
+                            <span>Comment</span>
+                        </button>
+                    )}
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setActiveInlineSelection(null);
+
+                            if (onTextSelect) {
+                                onTextSelect('');
+                            }
+                        }}
+                        className="p-1 rounded-[4px] hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+                        title="Dismiss"
+                    >
+                        <X className="h-3.5 w-3.5" />
+                    </button>
+                </div>
+            )}
+
+            {/* Active Marquee Selection Box */}
+            {selectionBox && (
+                <div
+                    style={{
+                        left: `${selectionBox.x}px`,
+                        top: `${selectionBox.y}px`,
+                        width: `${selectionBox.width}px`,
+                        height: `${selectionBox.height}px`,
+                    }}
+                    className={cn(
+                        "absolute border-2 border-dashed border-[var(--tng-blue-600)] bg-[var(--tng-blue-600)]/15 rounded-[6px] pointer-events-auto shadow-md z-20",
+                        isAreaScanning && "animate-pulse"
+                    )}
+                >
+                    <div
+                        className="absolute -top-10 left-0 flex items-center gap-1.5 bg-slate-900/95 text-white rounded-[8px] p-1 shadow-xl z-30 whitespace-nowrap text-[12px]"
+                        onMouseDown={(e) => e.stopPropagation()}
+                    >
+                        <button
+                            type="button"
+                            onClick={handleRunOcrOnArea}
+                            disabled={isAreaScanning}
+                            className="flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 bg-[var(--tng-blue-600)] hover:bg-[var(--tng-blue-700)] text-white font-medium transition-colors"
+                        >
+                            {isAreaScanning ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                            <span>{isAreaScanning ? 'Reading…' : 'Run OCR'}</span>
+                        </button>
+
+                        {areaOcrNotice && !isAreaScanning && <span className="px-1.5 text-amber-300">{areaOcrNotice}</span>}
+
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSelectionBox(null);
+                                setAreaOcrResult(null);
+                                setAreaOcrNotice(null);
+                            }}
+                            className="p-1 rounded-[4px] hover:bg-slate-800 text-slate-400 hover:text-white"
+                            title="Dismiss selection"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+
     // Extracted OCR text as a readable page; selecting text feeds anchored comments
+    // (nothing read yet: the view stays, with Scan Text to read the file)
     const renderOcrTextPage = () => (
         <div className="w-full max-w-3xl self-start rounded-[4px] border border-slate-300 bg-white p-8 shadow-xl">
-            <p className="mb-4 border-b border-slate-200 pb-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                OCR Extracted Text — select text to comment on it
-            </p>
-            <div
-                className="text-[14px] text-slate-800 leading-relaxed whitespace-pre-wrap select-text"
-                onMouseUp={handleNativeTextSelection}
-            >
-                {searchTarget === 'ocr' && activeQuery
-                    ? withSearchMarks(ocrText || '', activeQuery, searchCurrent)
-                    : withHighlights(ocrText || '', highlightList)}
-            </div>
+            {hasOcrText ? (
+                <>
+                    <p className="mb-4 border-b border-slate-200 pb-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        OCR Extracted Text — select text to comment on it
+                    </p>
+                    <div
+                        className="text-[14px] text-slate-800 leading-relaxed whitespace-pre-wrap select-text"
+                        onMouseUp={handleNativeTextSelection}
+                    >
+                        {searchTarget === 'ocr' && activeQuery
+                            ? withSearchMarks(ocrText || '', activeQuery, searchCurrent)
+                            : withHighlights(ocrText || '', highlightList)}
+                    </div>
+                </>
+            ) : (
+                <div className="flex flex-col items-center gap-3 py-16 text-center">
+                    <ScanText className="h-8 w-8 text-slate-300" />
+                    <p className="text-[14px] font-medium text-slate-600">No text read from this file yet</p>
+                    <button
+                        type="button"
+                        onClick={handleScanText}
+                        disabled={isScanning || isLoading || Boolean(loadError)}
+                        className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--tng-blue-600)] px-3 py-1.5 text-[13px] font-semibold text-white shadow-xs transition-all hover:bg-[var(--tng-blue-700)] active:scale-[0.98] disabled:opacity-60"
+                    >
+                        {isScanning ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ScanText className="h-3.5 w-3.5" />}
+                        <span>{isScanning ? 'Scanning...' : 'Scan Text'}</span>
+                    </button>
+                </div>
+            )}
         </div>
     );
 
@@ -1616,8 +2029,8 @@ export default function IntegratedDocumentViewer({
                 </div>
             )}
 
-            {/* Document Stage */}
-            <div ref={scrollBoxRef} className={cn("relative flex-1 bg-slate-100 overflow-auto flex justify-center p-4 sm:p-6 max-h-[780px] tng-scrollbar", canZoom && "min-h-[520px]")}>
+            {/* Document Stage (centred, but a page wider than it starts at the left and scrolls, never cut off) */}
+            <div ref={scrollBoxRef} onScroll={kind === 'docx' ? trackDocxPage : undefined} className={cn("relative flex-1 bg-slate-100 overflow-auto flex justify-center-safe p-4 sm:p-6 max-h-[780px] tng-scrollbar", canZoom && "min-h-[520px]")}>
                 {isLoading && viewMode === 'document' && (
                     <div className="flex flex-col items-center justify-center space-y-3 py-24 text-slate-500">
                         <RefreshCw className="h-7 w-7 animate-spin text-[var(--tng-blue-600)]" />
@@ -1639,9 +2052,10 @@ export default function IntegratedDocumentViewer({
                 {/* Image */}
                 {kind === 'image' && url && !loadError && (
                     <div className={cn('w-full self-start', (!showFile || viewMode === 'text') && 'hidden')}>
-                        <div className="mx-auto rounded-[4px] shadow-xl" style={{ width: `${zoomPercent}%`, maxWidth: 'none' }}>
+                        <div ref={stageRef} className="relative mx-auto rounded-[4px] shadow-xl" style={{ width: `${zoomPercent}%`, maxWidth: 'none' }}>
                             <div className="relative">
                                 <img
+                                    ref={imageRef}
                                     src={url}
                                     alt={fileName}
                                     onLoad={() => markLoaded(url)}
@@ -1666,19 +2080,22 @@ export default function IntegratedDocumentViewer({
                                     <SignatureStampLayer blocks={photoBand.blocks} />
                                 </div>
                             )}
+                            {renderAreaOverlay()}
                         </div>
                     </div>
                 )}
 
-                {/* Word document (rendered by docx-preview) */}
+                {/* Word document (rendered by docx-preview); as wide as its pages (a page wider than the viewer scrolls), so
+                    Area OCR reaches every part of it */}
                 {kind === 'docx' && (
-                    <div className={cn('w-full self-start', (!showFile || viewMode === 'text') && 'hidden')}>
+                    <div ref={stageRef} className={cn('relative w-max min-w-full shrink-0 self-start', (!showFile || viewMode === 'text') && 'hidden')}>
                         <div
                             ref={docxContainerRef}
                             style={{ zoom: scale / DEFAULT_SCALE }}
-                            className="tng-docx select-text"
-                            onMouseUp={handleNativeTextSelection}
+                            className={cn('tng-docx', mode === 'text' ? 'select-text' : 'select-none')}
+                            onMouseUp={handleDocxTextSelection}
                         />
+                        {renderAreaOverlay()}
                     </div>
                 )}
 
@@ -1713,134 +2130,7 @@ export default function IntegratedDocumentViewer({
                             style={{ ['--scale-round-x' as string]: '1px', ['--scale-round-y' as string]: '1px' }}
                         />
 
-                        {/* Area OCR selection (and the Copy / Comment pill above selected text) */}
-                        <div
-                            ref={overlayRef}
-                            className={cn(
-                                "absolute inset-0 z-10",
-                                mode === 'area' ? "cursor-crosshair" : "pointer-events-none"
-                            )}
-                            onMouseDown={handleOverlayMouseDown}
-                            onMouseMove={handleOverlayMouseMove}
-                            onMouseUp={handleOverlayMouseUp}
-                            onMouseLeave={handleOverlayMouseUp}
-                        >
-                            {/* Scanning Laser Animation Beam */}
-                            {isScanning && (
-                                <div
-                                    className="absolute inset-x-0 h-1 bg-gradient-to-r from-transparent via-blue-500 to-transparent shadow-[0_0_18px_rgba(59,130,246,0.95)] z-30 pointer-events-none"
-                                    style={{
-                                        animation: 'scanLaser 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite',
-                                    }}
-                                />
-                            )}
-
-                            {/* Floating Contextual Action Pill (Anchored directly over/under selected text) */}
-                            {activeInlineSelection && (
-                                <div
-                                    style={{
-                                        left: `${Math.max(10, Math.min(activeInlineSelection.x, (pageViewport.width || 600) - 260))}px`,
-                                        top: `${Math.max(10, activeInlineSelection.y - 42)}px`,
-                                    }}
-                                    className="pointer-events-auto absolute z-30 flex items-center gap-1.5 bg-slate-900/95 text-white rounded-[8px] p-1.5 shadow-2xl whitespace-nowrap text-[13px]"
-                                    onMouseDown={(e) => e.stopPropagation()}
-                                    onMouseUp={(e) => e.stopPropagation()}
-                                >
-                                    <span className="max-w-[140px] truncate pl-1.5 pr-2 border-r border-slate-700 text-amber-300 font-semibold text-[12px]">
-                                        {activeInlineSelection.text}
-                                    </span>
-
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            navigator.clipboard.writeText(activeInlineSelection.text);
-                                            setCopiedText(true);
-                                            setTimeout(() => setCopiedText(false), 2000);
-                                        }}
-                                        className="flex items-center gap-1 rounded-[6px] px-2 py-1 text-[12px] font-medium hover:bg-slate-800 text-slate-200 transition-colors"
-                                        title="Copy selected text"
-                                    >
-                                        {copiedText ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                                        <span>{copiedText ? 'Copied' : 'Copy'}</span>
-                                    </button>
-
-                                    {onAddAnchoredComment && (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                onAddAnchoredComment(activeInlineSelection.text);
-                                            }}
-                                            className="flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-[12px] font-medium bg-[var(--tng-blue-600)] hover:bg-[var(--tng-blue-700)] text-white transition-colors"
-                                            title="Comment on this text"
-                                        >
-                                            <MessageSquareQuote className="h-3 w-3" />
-                                            <span>Comment</span>
-                                        </button>
-                                    )}
-
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setActiveInlineSelection(null);
-
-                                            if (onTextSelect) {
-                                                onTextSelect('');
-                                            }
-                                        }}
-                                        className="p-1 rounded-[4px] hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
-                                        title="Dismiss"
-                                    >
-                                        <X className="h-3.5 w-3.5" />
-                                    </button>
-                                </div>
-                            )}
-
-                            {/* Active Marquee Selection Box */}
-                            {selectionBox && (
-                                <div
-                                    style={{
-                                        left: `${selectionBox.x}px`,
-                                        top: `${selectionBox.y}px`,
-                                        width: `${selectionBox.width}px`,
-                                        height: `${selectionBox.height}px`,
-                                    }}
-                                    className={cn(
-                                        "absolute border-2 border-dashed border-[var(--tng-blue-600)] bg-[var(--tng-blue-600)]/15 rounded-[6px] pointer-events-auto shadow-md z-20",
-                                        isAreaScanning && "animate-pulse"
-                                    )}
-                                >
-                                    <div
-                                        className="absolute -top-10 left-0 flex items-center gap-1.5 bg-slate-900/95 text-white rounded-[8px] p-1 shadow-xl z-30 whitespace-nowrap text-[12px]"
-                                        onMouseDown={(e) => e.stopPropagation()}
-                                    >
-                                        <button
-                                            type="button"
-                                            onClick={handleRunOcrOnArea}
-                                            disabled={isAreaScanning}
-                                            className="flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 bg-[var(--tng-blue-600)] hover:bg-[var(--tng-blue-700)] text-white font-medium transition-colors"
-                                        >
-                                            {isAreaScanning ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                                            <span>{isAreaScanning ? 'Reading…' : 'Run OCR'}</span>
-                                        </button>
-
-                                        {areaOcrNotice && !isAreaScanning && <span className="px-1.5 text-amber-300">{areaOcrNotice}</span>}
-
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setSelectionBox(null);
-                                                setAreaOcrResult(null);
-                                                setAreaOcrNotice(null);
-                                            }}
-                                            className="p-1 rounded-[4px] hover:bg-slate-800 text-slate-400 hover:text-white"
-                                            title="Dismiss selection"
-                                        >
-                                            <X className="h-3.5 w-3.5" />
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
+                        {renderAreaOverlay()}
 
                         {/* Signature block on the last page, sized to the rendered page (the container may be taller: min-height) */}
                         {signatureBlocks.length > 0 && pageNumber === numPages && (
@@ -1909,7 +2199,7 @@ export default function IntegratedDocumentViewer({
                     onAddAnchoredComment(text);
                 } : undefined}
                 onDownloaded={() => logExportAction('ocr_docx')}
-                onSaveToDocument={onSaveDigitalCopy ? (text, mode) => onSaveDigitalCopy(areaOcrPage, text, mode) : undefined}
+                onSaveToDocument={onSaveDigitalCopy && areaOcrScanned ? (text, mode) => onSaveDigitalCopy(areaOcrPage, text, mode) : undefined}
             />
 
             {canDownload && (

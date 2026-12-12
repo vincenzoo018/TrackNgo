@@ -119,8 +119,9 @@ class Document extends Model
 
     /**
      * The files the uploader may change while the document is returned: "main" and/or supporting file ids. A content
-     * correction sends back only the files the returner annotated; a missing supporting document changes no file
-     * (the correction attaches it). Null: no limit (not returned, or returned before this rule).
+     * correction sends back only the files the returner annotated; a missing supporting document lets the uploader
+     * attach new files and/or upload a new main document (no existing supporting file changes). Null: no limit (not
+     * returned, or returned before this rule).
      *
      * @return list<string|int>|null
      */
@@ -130,7 +131,7 @@ class Document extends Model
             return null;
         }
         if ($this->return_type === self::RETURN_SUPPORTING) {
-            return [];
+            return ['main'];
         }
 
         return $this->return_type === self::RETURN_CONTENT && is_array($this->return_files)

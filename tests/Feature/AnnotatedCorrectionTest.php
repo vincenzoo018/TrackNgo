@@ -202,23 +202,56 @@ class AnnotatedCorrectionTest extends TestCase
         $this->assertSame(1, DigitalSignature::where('signed_by_user_id', $this->engineer->id)->sole()->attachments()->where('document_attachments.attachment_id', $letter->attachment_id)->count());
     }
 
-    public function test_a_missing_supporting_document_return_changes_no_existing_file(): void
+    public function test_a_missing_supporting_document_return_takes_new_files_and_a_new_main_document_but_changes_no_supporting_file(): void
     {
         $doc = $this->fileDocument();
         $this->signedByTheEngineer($doc);
         ['budget.pdf' => $budget] = $this->files($doc);
-        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the site plan', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the site plan and the signed form', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
 
+        // The uploader may replace the main document (upload or edit it); the supporting files stay as they are
         $page = $this->pageDocument($this->clerk, 'receiving', $doc);
-        $this->assertSame([[], null, false], [$page['edit_info']['files'], $page['correction_files'], $page['abilities']['create_revision']]);
-        // A corrected budget instead of the missing file: refused
+        $this->assertSame([null, true], [$page['correction_files'], $page['abilities']['create_revision']]);
+        $this->assertSame(['main'], collect($page['edit_info']['files'])->pluck('target')->all());
         $this->resubmit(['mode' => 'correct', 'note' => 'Corrected the budget', 'replacements' => [
             $budget->attachment_id => UploadedFile::fake()->createWithContent('budget-v2.pdf', '%PDF-1.4 budget v2'),
-        ]])->assertSessionHasErrors(['files' => 'Attach the missing supporting document.']);
+        ]])->assertSessionHasErrors(['replacements' => 'budget.pdf stays as it is. Attach the missing file, or upload a new main document.']);
         $this->assertFalse(app(\App\Services\Document\DocumentEditService::class)->mayChangeAttachment($doc->refresh(), $budget, $this->clerk));
 
-        $this->resubmit(['files' => [UploadedFile::fake()->createWithContent('site-plan.pdf', '%PDF-1.4 site plan')]])->assertSessionHasNoErrors();
-        $this->assertSame(['Sent', null], [$doc->refresh()->status, $budget->refresh()->superseded_at]);
+        // Nothing sent, or a new main document without its reason: refused
+        $this->resubmit(['mode' => 'missing'])->assertSessionHasErrors(['files' => 'Attach the missing supporting document, or upload a new main document.']);
+        $this->resubmit(['mode' => 'missing', 'main_file' => UploadedFile::fake()->createWithContent('permit-v2.pdf', '%PDF-1.4 permit v2')])
+            ->assertSessionHasErrors(['note' => 'Give the reason for the new main document.']);
+        $this->assertSame('Returned', $doc->refresh()->status);
+
+        // Both at once: the missing file is attached and the main document becomes Version 2
+        $this->resubmit([
+            'mode' => 'missing', 'note' => 'Uploaded the signed application form',
+            'files' => [UploadedFile::fake()->createWithContent('site-plan.pdf', '%PDF-1.4 site plan')],
+            'main_file' => UploadedFile::fake()->createWithContent('permit-v2.pdf', '%PDF-1.4 permit v2'),
+        ])->assertSessionHasNoErrors();
+        $doc->refresh();
+        $this->assertSame(['Sent', 2, null], [$doc->status, $doc->currentVersionNumber(), $doc->return_type]);
+        $this->assertArrayHasKey('site-plan.pdf', $this->files($doc));
+        $this->assertNull($budget->refresh()->superseded_at);
+    }
+
+    public function test_a_missing_supporting_document_return_can_be_answered_with_only_the_files_or_only_a_new_main_document(): void
+    {
+        $doc = $this->fileDocument();
+        $this->signedByTheEngineer($doc);
+        $this->actingAs($this->mayor)->post("/documents/{$doc->document_id}/return", ['reason' => 'Attach the site plan', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
+        $this->resubmit(['mode' => 'missing', 'files' => [UploadedFile::fake()->createWithContent('site-plan.pdf', '%PDF-1.4 site plan')]])->assertSessionHasNoErrors();
+        $this->assertSame([1, 'Sent'], [$doc->refresh()->currentVersionNumber(), $doc->status]);
+
+        // Returned again: this time only a new main document
+        $this->actingAs($this->engineer)->post("/documents/{$doc->document_id}/accept")->assertSessionHasNoErrors();
+        $this->post("/documents/{$doc->document_id}/return", ['reason' => 'The form is unsigned', 'return_type' => 'supporting'])->assertSessionHasNoErrors();
+        $this->resubmit([
+            'mode' => 'missing', 'note' => 'Signed application form',
+            'main_file' => UploadedFile::fake()->createWithContent('permit-v2.pdf', '%PDF-1.4 permit v2'),
+        ])->assertSessionHasNoErrors();
+        $this->assertSame([2, 'Sent'], [$doc->refresh()->currentVersionNumber(), $doc->status]);
     }
 
     public function test_only_notes_on_the_files_as_they_are_now_count_and_one_on_the_digital_copy_counts_for_the_main_document(): void

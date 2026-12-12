@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DigitalCopySaveMode, DigitalCopySaveResult } from '@/components/trackngo/AreaTextModal';
 import { BaseModal } from '@/components/trackngo/BaseModal';
 import { DigitalCopyCard } from '@/components/trackngo/DigitalCopyCard';
+import type { DigitalCopyInfo } from '@/components/trackngo/DigitalCopyCard';
 import DiscussionAuditTimeline from '@/components/trackngo/DiscussionAuditTimeline';
 import { currentAttachmentId } from '@/components/trackngo/document-edit-shared';
 import { ComplianceActions, DocumentCompliancePanel } from '@/components/trackngo/DocumentCompliancePanel';
@@ -171,6 +172,16 @@ export function DocumentDetailView({
     // A finished document keeps its signed copy in place of the unsigned original: then the file is listed once
     const mainIsSigned = Boolean(doc.signed_file_path) && doc.signed_file_path === doc.attachment_path;
     const mainLabel = currentVersion > 1 ? `Main Document (Version ${currentVersion})` : 'Main Document';
+    // A digital copy is named after the file it was made from (the main file's is simply "Digital Copy (Word)")
+    const copyLabel = (copy: any): string => {
+        if (!copy.source_attachment_id) {
+            return 'Digital Copy (Word)';
+        }
+
+        const source = attachments.find((a: any) => Number(a.attachment_id) === Number(copy.source_attachment_id));
+
+        return `${source?.file_name ?? String(copy.file_name).replace(/ - Digital copy\.docx$/i, '')} — Digital Copy (Word)`;
+    };
 
     // Main document plus files attached later (e.g. corrections for a returned document) and earlier versions
     const files: { key: string; label: string; url: string; attachmentId: number | null; revisionId?: number; signedCopy?: boolean }[] = [
@@ -195,7 +206,7 @@ export function DocumentDetailView({
             .flatMap((a: any) => a.signed_file_path && a.signed_file_path === a.file_path ? [{
                 // Finished: the signed copy took the place of the original
                 key: `att-${a.attachment_id}`,
-                label: `${a.file_name} — Signed`,
+                label: `${a.kind === 'digital_copy' ? copyLabel(a) : a.file_name} — Signed`,
                 url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!,
                 attachmentId: a.attachment_id as number,
                 signedCopy: true,
@@ -203,7 +214,7 @@ export function DocumentDetailView({
                 // A supporting file signers chose to sign: its stamped copy first, then the untouched original
                 ...(a.signed_file_path && (a.signature_ids?.length ?? 0) > 0 ? [{
                     key: `attsigned-${a.attachment_id}`,
-                    label: `${a.file_name} — Signed Copy`,
+                    label: `${a.kind === 'digital_copy' ? copyLabel(a) : a.file_name} — Signed Copy`,
                     url: documentFileUrl(doc.document_id, 'attachment-signed', a.signed_file_path, a.attachment_id)!,
                     attachmentId: a.attachment_id as number,
                     signedCopy: true,
@@ -211,7 +222,7 @@ export function DocumentDetailView({
                 {
                     key: `att-${a.attachment_id}`,
                     label: a.kind === 'digital_copy'
-                        ? 'Digital Copy (Word)'
+                        ? copyLabel(a)
                         : Number(a.version_number) > 1 ? `${a.file_name} (Version ${a.version_number})` : a.file_name,
                     url: documentFileUrl(doc.document_id, 'attachment', a.file_path, a.attachment_id)!,
                     attachmentId: a.attachment_id as number,
@@ -360,15 +371,16 @@ export function DocumentDetailView({
         }
     };
 
-    // Area OCR → "Save to document": the checked text of a page goes into the document's ONE digital copy (Word).
-    // A page already in the copy comes back as "exists" and the person chooses Add below or Replace.
+    // Area OCR → "Save to document": the checked text of a page goes into the shown file's ONE digital copy (Word): the
+    // main file's, or a scanned supporting file's (sourceId). A page already in the copy comes back as "exists" and the
+    // person chooses Add below or Replace.
     const reloadDigitalCopy = () => router.reload({ only: ['dbDocument', 'dbAuditTrail', 'dbAttachments'] });
-    const saveDigitalCopy = async (pageNumber: number, text: string, mode: DigitalCopySaveMode): Promise<DigitalCopySaveResult> => {
+    const saveDigitalCopy = async (sourceId: number | null, pageNumber: number, text: string, mode: DigitalCopySaveMode): Promise<DigitalCopySaveResult> => {
         const res = await fetch(`/documents/${doc.document_id}/digital-copy`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...csrfHeaders() },
             credentials: 'same-origin',
-            body: JSON.stringify({ page: pageNumber, text, mode }),
+            body: JSON.stringify({ page: pageNumber, text, mode, attachment_id: sourceId }),
         });
         const body = await res.json().catch(() => ({}));
 
@@ -383,6 +395,24 @@ export function DocumentDetailView({
         reloadDigitalCopy();
 
         return { status: 'saved', message: body.message || `Page ${pageNumber} was saved to the document's digital copy.` };
+    };
+
+    // Every digital copy: the main file's first, then each scanned supporting file's
+    const digitalCopies: DigitalCopyInfo[] = doc.digital_copies ?? (doc.digital_copy ? [doc.digital_copy] : []);
+    // The file shown, when its text can go into a digital copy: null = the main file (or its signed copy), else the id
+    // of a current supporting file; undefined for anything else (earlier versions, digital copies themselves)
+    const activeCopySource: number | null | undefined = !activeFile ? undefined
+        : activeFile.key === 'main' || activeFile.key === 'signed' ? null
+            : activeAttachment && !activeAttachment.kind && !activeAttachment.superseded_at && !activeFile.revisionId
+                ? Number(activeAttachment.attachment_id)
+                : undefined;
+    const activeCopy = activeCopySource === undefined ? null
+        : digitalCopies.find((c) => (c.source_attachment_id ?? null) === activeCopySource) ?? null;
+    // A copy's stamped copy, kept beside the unsigned Word file until the document is finished
+    const hasSignedCopy = (copy: DigitalCopyInfo): boolean => {
+        const file = attachments.find((a: any) => Number(a.attachment_id) === Number(copy.attachment_id));
+
+        return Boolean(file?.signed_file_path && file.signed_file_path !== file.file_path && (file.signature_ids?.length ?? 0) > 0);
     };
 
     const slipData: RoutingSlipModalData = {
@@ -718,11 +748,11 @@ export function DocumentDetailView({
                                     : activeFile?.key === 'main' ? (text) => saveOcrText(text)
                                     : activeAttachment && activeFile?.key.startsWith('att-') ? (text) => saveOcrText(text, Number(activeAttachment.attachment_id))
                                     : undefined}
-                                // Page numbers of the main document (or its signed copy, same pages) only
-                                onSaveDigitalCopy={doc.can_save_digital_copy && !isHidden && (activeFile?.key === 'main' || activeFile?.key === 'signed')
-                                    ? saveDigitalCopy
+                                // The shown file's own copy (the viewer offers it only on a scan or photo); a signed copy is locked
+                                onSaveDigitalCopy={doc.can_save_digital_copy && !isHidden && activeCopySource !== undefined && !activeCopy?.signed
+                                    ? (page, text, mode) => saveDigitalCopy(activeCopySource, page, text, mode)
                                     : undefined}
-                                digitalCopyPages={doc.digital_copy?.pages ?? []}
+                                digitalCopyPages={activeCopy?.pages ?? []}
                                 isConfidential={isHidden}
                                 selectedText={selectedOcrText}
                                 onTextSelect={setSelectedOcrText}
@@ -840,16 +870,22 @@ export function DocumentDetailView({
 
                         <PaperOriginalCard doc={doc} />
 
-                        {doc.digital_copy && (
-                            <DigitalCopyCard
-                                documentId={doc.document_id}
-                                reference={doc.reference_number}
-                                copy={doc.digital_copy}
-                                onView={() => showAttachment(doc.digital_copy.attachment_id)}
-                                canEdit={Boolean(doc.can_save_digital_copy) && !isHidden}
-                                onChanged={reloadDigitalCopy}
-                            />
-                        )}
+                        {digitalCopies.map((copy) => {
+                            const signedCopy = hasSignedCopy(copy);
+
+                            return (
+                                <DigitalCopyCard
+                                    key={copy.attachment_id}
+                                    documentId={doc.document_id}
+                                    reference={doc.reference_number}
+                                    copy={copy}
+                                    onView={() => showFile(signedCopy ? `attsigned-${copy.attachment_id}` : `att-${copy.attachment_id}`)}
+                                    canEdit={Boolean(doc.can_save_digital_copy) && !isHidden}
+                                    onChanged={reloadDigitalCopy}
+                                    signedCopy={signedCopy}
+                                />
+                            );
+                        })}
 
                         <Card
                             title="Routing Slip"

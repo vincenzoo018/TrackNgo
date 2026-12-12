@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Download, Eye, FileType2, Printer, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Eye, FileSignature, FileType2, Printer, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmActionModal } from '@/components/trackngo/ConfirmActionModal';
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
@@ -6,6 +6,11 @@ import { csrfHeaders } from '@/lib/csrf';
 
 export type DigitalCopyInfo = {
     attachment_id: number;
+    /** The supporting file it was made from (null: the main file) */
+    source_attachment_id?: number | null;
+    source_name?: string | null;
+    /** A signer signed it: locked (no page is saved, moved or removed any more) */
+    signed?: boolean;
     /** Page numbers, in the copy's order */
     pages: number[];
     /** The same pages with the first words of each, to tell them apart */
@@ -18,10 +23,11 @@ const actionButton = 'inline-flex items-center gap-1.5 rounded-lg border border-
 const iconButton = 'inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:pointer-events-none disabled:opacity-30';
 
 /**
- * The document's ONE digital copy (Word), built from the pages of its main file read with Area OCR and saved with
- * "Save to document", one page at a time. The pages are listed in the copy's order: people handling the document can
+ * A file's ONE digital copy (Word): the main file's, or a scanned supporting file's. It is built from the file's pages
+ * read with Area OCR and saved with "Save to document", one page at a time. The pages are listed in the copy's order: people handling the document can
  * move a page up or down or take it out (the Word file is rebuilt). View it in the viewer; downloading and printing ask
- * for the document PIN like every other file.
+ * for the document PIN like every other file. Once a signer has signed it, it is locked and View, Download and Print use
+ * its signed copy.
  */
 export function DigitalCopyCard({
     documentId,
@@ -30,6 +36,7 @@ export function DigitalCopyCard({
     onView,
     canEdit = false,
     onChanged,
+    signedCopy = false,
 }: {
     documentId: number;
     reference: string;
@@ -39,6 +46,8 @@ export function DigitalCopyCard({
     canEdit?: boolean;
     /** After a page was moved or removed: reload the document */
     onChanged?: () => void;
+    /** Its stamped copy is kept beside the unsigned file: Download and Print give that copy */
+    signedCopy?: boolean;
 }) {
     const [gate, setGate] = useState<'download' | 'print' | null>(null);
     const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -48,6 +57,8 @@ export function DigitalCopyCard({
         ? new Date(copy.updated_at).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
         : null;
     const items = copy.items ?? copy.pages.map((page) => ({ page, preview: '' }));
+    const sourceId = copy.source_attachment_id ?? null;
+    const identifier = sourceId && copy.source_name ? `${reference} — Digital copy of ${copy.source_name}` : `${reference} — Digital copy`;
 
     const change = async (page: number, request: { method: 'POST' | 'DELETE'; path: string; body?: object }) => {
         setBusyPage(page);
@@ -80,14 +91,14 @@ export function DigitalCopyCard({
         }
     };
 
-    const move = (page: number, direction: 'up' | 'down') => change(page, { method: 'POST', path: '/move', body: { direction } });
+    const move = (page: number, direction: 'up' | 'down') => change(page, { method: 'POST', path: '/move', body: { direction, attachment_id: sourceId } });
     const remove = async () => {
         if (removing === null) {
             return;
         }
 
         // Closed either way, so a failure message on the card is visible
-        await change(removing, { method: 'DELETE', path: '' });
+        await change(removing, { method: 'DELETE', path: '', body: { attachment_id: sourceId } });
         setRemoving(null);
     };
 
@@ -95,12 +106,21 @@ export function DigitalCopyCard({
         <section className="rounded-lg border border-slate-200 bg-white">
             <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3.5">
                 <FileType2 className="h-4 w-4 text-[var(--tng-blue-600)]" />
-                <h2 className="text-[15px] font-semibold text-slate-900">Digital Copy</h2>
+                <h2 className="shrink-0 text-[15px] font-semibold text-slate-900">Digital Copy</h2>
+                {sourceId !== null && copy.source_name && (
+                    <span className="min-w-0 truncate text-[13px] text-slate-500" title={copy.source_name}>· {copy.source_name}</span>
+                )}
             </div>
             <div className="space-y-3 p-5">
                 <div>
-                    <p className="text-[14px] font-medium text-slate-900">
+                    <p className="flex items-center gap-2 text-[14px] font-medium text-slate-900">
                         Word copy · {copy.pages.length} page{copy.pages.length === 1 ? '' : 's'}
+                        {copy.signed && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                <FileSignature className="h-3 w-3" />
+                                Signed
+                            </span>
+                        )}
                     </p>
                     {(copy.updated_by || saved) && (
                         <p className="mt-0.5 text-[12px] text-slate-500">
@@ -177,8 +197,9 @@ export function DigitalCopyCard({
                 onClose={() => setGate(null)}
                 documentId={documentId}
                 attachmentId={copy.attachment_id}
+                variant={signedCopy ? 'signed' : null}
                 mode={gate ?? 'download'}
-                identifier={`${reference} — Digital copy`}
+                identifier={identifier}
                 onSuccess={(msg) => setMessage({ ok: true, text: msg })}
             />
 
@@ -190,7 +211,7 @@ export function DigitalCopyCard({
                 message={copy.pages.length === 1
                     ? `Remove page ${removing} from the digital copy? It is the only page, so the digital copy will be removed.`
                     : `Remove page ${removing} from the digital copy?`}
-                identifier={`${reference} — Digital copy`}
+                identifier={identifier}
                 confirmText="Remove"
                 isDestructive
                 isLoading={busyPage !== null}

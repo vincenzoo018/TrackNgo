@@ -7,6 +7,7 @@ use App\Models\DigitalSignature;
 use App\Models\Document;
 use App\Models\DocumentAttachment;
 use App\Models\DocumentComment;
+use App\Models\DocumentDigitalCopyPage;
 use App\Models\DocumentFileDraft;
 use App\Models\DocumentRevision;
 use App\Models\DocumentSignatory;
@@ -97,6 +98,8 @@ class VersionCleanupService
                 }
 
                 DocumentAttachment::where('document_id', $id)->whereIn('previous_attachment_id', $oldIds)->update(['previous_attachment_id' => null]);
+                // The digital copies made from the earlier versions went with them (their pages too)
+                DocumentDigitalCopyPage::where('document_id', $id)->whereIn('source_attachment_id', $oldIds)->delete();
                 DocumentAttachment::whereIn('attachment_id', $oldIds)->delete();
             }
 
@@ -202,7 +205,7 @@ class VersionCleanupService
 
             foreach ($due['files'] as $file) {
                 $originals[] = $file->file_path;
-                $names[] = $file->file_name;
+                $names[] = $file->isDigitalCopy() && !$file->source_attachment_id ? 'the digital copy (Word)' : $file->file_name;
                 $renamed = self::renamedFor($file->file_name, $file->signed_file_path);
                 $file->update([
                     'file_path' => $file->signed_file_path,
@@ -266,10 +269,11 @@ class VersionCleanupService
         $main = $document->requires_signature && $signedMain && $signedMain !== $document->attachment_path
             && $document->hasFinalSignedCopy() && $disk->exists($signedMain);
 
-        // Supporting files: each copy carries every signature given on that file
+        // Supporting files and the digital copy: each copy carries every signature given on that file
         $signatures = app(\App\Services\Signature\SignatureService::class)->signatureIdsByFile($document);
-        $files = DocumentAttachment::where('document_id', $document->document_id)->whereNull('kind')->whereNull('superseded_at')
-            ->whereNotNull('signed_file_path')->orderBy('attachment_id')->get()
+        $files = DocumentAttachment::where('document_id', $document->document_id)
+            ->where(fn ($kind) => $kind->whereNull('kind')->orWhere('kind', DocumentAttachment::KIND_DIGITAL_COPY))
+            ->whereNull('superseded_at')->whereNotNull('signed_file_path')->orderBy('attachment_id')->get()
             ->filter(function (DocumentAttachment $file) use ($signatures, $disk) {
                 $given = count($signatures[$file->attachment_id] ?? []);
 

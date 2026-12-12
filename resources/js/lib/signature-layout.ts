@@ -162,6 +162,18 @@ export type SignableAttachment = {
     signed_copy_signatures?: number;
 };
 
+/**
+ * How a signable file is named on the page: the main file's Area OCR Word copy as "Digital Copy (Word)", a supporting
+ * file's copy after that file ("receipt - Digital copy (Word)"), other files by name
+ */
+export function signableFileLabel(attachment: { kind?: string | null; file_name: string; source_attachment_id?: number | null }): string {
+    if (attachment.kind !== 'digital_copy') {
+        return attachment.file_name;
+    }
+
+    return attachment.source_attachment_id ? `${attachment.file_name.replace(/\.docx$/i, '')} (Word)` : 'Digital Copy (Word)';
+}
+
 /** Everyone whose signature is stamped on this supporting file, in signing order (signatory-shaped) */
 export function signersOf(doc: any, attachment: SignableAttachment): any[] {
     const ids = new Set((attachment.signature_ids ?? []).map(Number));

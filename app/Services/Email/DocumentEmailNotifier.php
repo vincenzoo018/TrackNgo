@@ -68,7 +68,7 @@ class DocumentEmailNotifier
                     "{$this->staffLabel($document)} was returned to you for "
                         . \App\Services\Document\DocumentWorkflowService::returnTypeLabel($document->return_type) . " by {$returnedBy->name}.",
                     $document->return_type === Document::RETURN_SUPPORTING
-                        ? 'Open it in TrackNGo to see which supporting document is missing, attach it, then send it back.'
+                        ? 'Open it in TrackNGo to see what is missing, attach it (or upload a new main document), then send it back.'
                         : ($files !== []
                             ? 'Open it in TrackNGo to see the annotated parts of ' . implode(', ', $files) . ', correct them, then send it back. The other files stay as they are.'
                             : 'Open it in TrackNGo to see the annotated parts to change, correct them, then send it back.'),
