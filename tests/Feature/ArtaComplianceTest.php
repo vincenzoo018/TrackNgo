@@ -7,6 +7,7 @@ use App\Models\AuditTrail;
 use App\Models\Department;
 use App\Models\DigitalSignature;
 use App\Models\Document;
+use App\Models\DocumentAttachment;
 use App\Models\DocumentExtension;
 use App\Models\DocumentType;
 use App\Models\Holiday;
@@ -454,6 +455,51 @@ class ArtaComplianceTest extends TestCase
         // A finished document is an official record: not even the Admin deletes it (there is no delete at all)
         $this->actingAs($this->admin)->delete("/admin/documents/{$doc->document_id}")->assertMethodNotAllowed();
         $this->assertNotNull(Document::find($doc->document_id));
+    }
+
+    public function test_a_released_document_lets_people_choose_which_file_to_download_or_print_from_the_archive(): void
+    {
+        $doc = $this->fileExternal([$this->stop($this->engineer, false)]);
+        $this->approve($this->engineer, $doc);
+        $row = fn (User $user, string $url) => collect($this->actingAs($user)->get($url)->assertOk()->viewData('page')['props']['dbDocuments'])
+            ->firstWhere('document_id', $doc->document_id);
+
+        // Approved but not released yet: the main file only, as before
+        $this->assertSame('approved', strtolower($doc->refresh()->status));
+        $this->assertArrayNotHasKey('download_files', $row($this->clerk, '/receiving/archived'));
+
+        $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/release")->assertSessionHasNoErrors();
+        $file = fn (array $fields) => DocumentAttachment::create($fields + [
+            'document_id' => $doc->document_id, 'user_id' => $this->clerk->id, 'file_size' => 10, 'file_type' => 'application/pdf',
+        ]);
+        Storage::disk('local')->put('attachments/budget-signed.pdf', '%PDF-1.4 signed budget');
+        $budget = $file(['file_name' => 'budget.pdf', 'file_path' => 'attachments/budget-signed.pdf', 'signed_file_path' => 'attachments/budget-signed.pdf']);
+        $photo = $file(['file_name' => 'site-photo.jpg', 'file_path' => 'attachments/site-photo.jpg', 'file_type' => 'image/jpeg']);
+        $file(['file_name' => 'budget-draft.pdf', 'file_path' => 'attachments/budget-draft.pdf', 'superseded_at' => now()]);
+        $copy = $file([
+            'file_name' => 'site-photo - Digital copy.docx', 'file_path' => 'digital-copies/site-photo.docx',
+            'kind' => DocumentAttachment::KIND_DIGITAL_COPY, 'source_attachment_id' => $photo->attachment_id,
+        ]);
+
+        // Released: the main file, each supporting file and the digital copy (an earlier version is not offered)
+        $released = $row($this->clerk, '/receiving/archived');
+        $this->assertSame([
+            ['key' => 'main', 'label' => 'Main Document', 'signed' => false, 'attachment_id' => null],
+            ['key' => "att-{$budget->attachment_id}", 'label' => 'budget.pdf', 'signed' => true, 'attachment_id' => $budget->attachment_id],
+            ['key' => "att-{$photo->attachment_id}", 'label' => 'site-photo.jpg', 'signed' => false, 'attachment_id' => $photo->attachment_id],
+            ['key' => "att-{$copy->attachment_id}", 'label' => 'site-photo.jpg — Digital Copy (Word)', 'signed' => false, 'attachment_id' => $copy->attachment_id],
+        ], $released['download_files']);
+        $this->assertArrayNotHasKey('attachments', $released);
+        // Not offered to an office the document never passed through
+        $this->assertArrayNotHasKey('download_files', $row($this->budget, '/department-head/archived'));
+
+        // The chosen file after the PIN: a signed supporting file comes as its signed copy, and the print is recorded
+        $this->clerk->forceFill(['document_pin' => Hash::make('135790')])->save();
+        $this->actingAs($this->clerk)->postJson("/documents/{$doc->document_id}/export", [
+            'pin' => '135790', 'purpose' => 'print', 'attachment_id' => $budget->attachment_id, 'variant' => 'signed',
+        ])->assertOk()->assertDownload('Signed_budget.pdf');
+        $this->assertSame('Signed copy of the attached file budget.pdf printed after PIN verification',
+            AuditTrail::where('document_id', $doc->document_id)->where('action', 'Printed')->sole()->description);
     }
 
     public function test_the_arta_timeline_lists_every_document_near_its_deadline_or_overdue(): void

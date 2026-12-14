@@ -14,6 +14,7 @@ import { ApplyFilterForm } from '@/components/trackngo/ApplyFilterForm';
 import { BaseModal, ModalSection, ModalSecondaryButton } from '@/components/trackngo/BaseModal';
 import { DateRangeFilter, SearchInput, SelectFilter } from '@/components/trackngo/cart/CartUi';
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
+import type { ExportFileChoice } from '@/components/trackngo/ExportPasswordModal';
 import { SeverityPill } from '@/components/trackngo/SeverityPill';
 import TablePagination from '@/components/trackngo/TablePagination';
 import TabNavigation from '@/components/trackngo/TabNavigation';
@@ -49,6 +50,16 @@ const filedAt = (doc: any): string | null => doc.date_filed || doc.created_at ||
 
 const shortDate = (value: string | null) =>
     value ? new Date(value).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }) : '—';
+
+/** A released / completed document's files for Download / Print (from the server); signed ones as their signed copy */
+const fileChoices = (doc: any): ExportFileChoice[] =>
+    ((doc.download_files ?? []) as { key: string; label: string; signed: boolean; attachment_id: number | null }[]).map((file) => ({
+        key: file.key,
+        label: file.label,
+        attachmentId: file.attachment_id,
+        variant: file.signed ? 'signed' : null,
+        tag: file.signed ? 'Signed' : 'Reviewed',
+    }));
 
 export default function ArchivedDocumentsIndex() {
     const { props, url } = usePage();
@@ -440,7 +451,7 @@ return false;
                                                             <DropdownMenuTrigger asChild>
                                                                 <button
                                                                     type="button"
-                                                                    title={doc.signed_file_path ? 'Download or print the final signed copy' : 'Download or print'}
+                                                                    title={(doc.download_files?.length ?? 0) > 1 ? 'Download or print a file' : doc.signed_file_path ? 'Download or print the final signed copy' : 'Download or print'}
                                                                     aria-label="Download or print"
                                                                     className={ICON_BUTTON}
                                                                 >
@@ -610,6 +621,7 @@ return false;
                         variant={fileAction.doc.signed_file_path ? 'signed' : null}
                         mode={fileAction.mode}
                         identifier={fileAction.doc.reference_number}
+                        files={fileChoices(fileAction.doc)}
                     />
                 )}
 
