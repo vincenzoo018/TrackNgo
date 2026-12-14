@@ -72,6 +72,8 @@ const MAX_IMAGE_SIDE = 3000;
 const MAX_OCR_WORKERS = 4;
 /** A4 in PDF points: a converted photo is fitted to it */
 const A4 = { short: 595.28, long: 841.89 };
+/** PDF keyword of a photo made into a searchable PDF here: it is still signed like a photo, on a band below it */
+export const PHOTO_PDF_KEYWORD = 'trackngo-photo';
 
 export function ocrKind(name?: string | null): OcrKind {
     const ext =
@@ -231,6 +233,47 @@ async function picturesOn(page: pdfjsLib.PDFPageProxy): Promise<Picture[]> {
     });
 
     return pictures;
+}
+
+/**
+ * A photo (PNG / JPG) made into a searchable PDF at upload (digitizeImage): signed like a photo, on a band added below
+ * the picture, never over it. Recognised by its keyword; one converted before the keyword existed by what
+ * digitizeImage makes: one unrotated page made by pdf-lib, fitted to A4, filled by a single picture.
+ */
+export async function isPhotoPdf(pdf: pdfjsLib.PDFDocumentProxy): Promise<boolean> {
+    if (pdf.numPages !== 1) {
+        return false;
+    }
+
+    const page = await pdf.getPage(1);
+    const [x0, y0, x1, y1] = page.view;
+    const width = x1 - x0;
+    const height = y1 - y0;
+
+    // The band is added below the page as it is: only a plain page (no rotation, origin at 0,0)
+    if (page.rotate % 360 !== 0 || x0 !== 0 || y0 !== 0) {
+        return false;
+    }
+
+    const info = ((await pdf.getMetadata().catch(() => null))?.info ?? {}) as Record<string, unknown>;
+
+    if (String(info.Keywords ?? '').split(/[\s,;]+/).includes(PHOTO_PDF_KEYWORD)) {
+        return true;
+    }
+
+    const near = (a: number, b: number) => Math.abs(a - b) < 0.05;
+    const fittedToA4 =
+        [A4.short, A4.long].some((side) => near(width, side) || near(height, side)) &&
+        Math.max(width, height) <= A4.long + 0.05 &&
+        Math.min(width, height) <= A4.short + 0.05;
+
+    if (!String(info.Creator ?? '').startsWith('pdf-lib') || !fittedToA4) {
+        return false;
+    }
+
+    const pictures = await picturesOn(page).catch(() => [] as Picture[]);
+
+    return pictures.length === 1 && (pictures[0].x1 - pictures[0].x0) * (pictures[0].y1 - pictures[0].y0) >= width * height * 0.99;
 }
 
 /** The large pictures of a page (overlapping ones merged), worth reading even if the page has some real text */
@@ -518,6 +561,7 @@ async function digitizeImage(file: File, options: DigitizeOptions): Promise<Digi
         const { PDFDocument } = await import('pdf-lib');
         const doc = await PDFDocument.create();
         doc.setTitle(file.name.replace(/\.[^.]+$/, ''));
+        doc.setKeywords([PHOTO_PDF_KEYWORD]);
         const image = await doc.embedJpg(await jpeg.arrayBuffer());
         // Fitted to an A4-sized page in the photo's own orientation, so it prints and views like a document
         const portrait = canvas.height >= canvas.width;

@@ -30,7 +30,7 @@ import type { DigitalCopySaveMode, DigitalCopySaveResult } from '@/components/tr
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
 import { SignatureStampLayer } from '@/components/trackngo/SignatureStampLayer';
 import { csrfHeaders } from '@/lib/csrf';
-import { extractTextFromUrl, pageHasPicture, readPdfArea, readPictureArea } from '@/lib/ocr';
+import { extractTextFromUrl, isPhotoPdf, pageHasPicture, readPdfArea, readPictureArea } from '@/lib/ocr';
 // Legacy PDF.js build with the bundled worker (see lib/pdfjs.ts)
 import * as pdfjsLib from '@/lib/pdfjs';
 import { A4, photoSignatureBand } from '@/lib/signature-layout';
@@ -504,10 +504,13 @@ export default function IntegratedDocumentViewer({
     const kind: FileKind = photoPage ? 'pdf' : sourceKind;
     const isPdf = kind === 'pdf';
     const canZoom = kind === 'pdf' || kind === 'image' || kind === 'docx';
-    // A photo is signed on a band below the picture (as its signed copy is), never over it
+    // A photo made into a searchable PDF at upload (isPhotoPdf): the URL of the PDF found to be one
+    const [convertedPhotoUrl, setConvertedPhotoUrl] = useState<string | null>(null);
+    const isConvertedPhoto = isPdf && !photoPage && Boolean(url) && convertedPhotoUrl === url;
+    // A photo is signed on a band below the picture (as its signed copy is), never over it; so is a photo-PDF
     const photoBand = useMemo(
-        () => (kind === 'image' && signatureBlocks.length > 0 ? photoSignatureBand(signatureBlocks) : null),
-        [kind, signatureBlocks],
+        () => ((kind === 'image' || isConvertedPhoto) && signatureBlocks.length > 0 ? photoSignatureBand(signatureBlocks) : null),
+        [kind, isConvertedPhoto, signatureBlocks],
     );
     // The photo's one-page PDF (built in the browser, for viewing only), for the photo it was made from
     const [photoPdf, setPhotoPdf] = useState<{ url: string; pdfUrl: string } | null>(null);
@@ -529,6 +532,8 @@ export default function IntegratedDocumentViewer({
     const markLoaded = (forUrl: string, error: string | null = null) => setLoadState({ url: forUrl, error });
     const [pageTextItems, setPageTextItems] = useState<TextItemBounds[]>([]);
     const [pageViewport, setPageViewPort] = useState<{ width: number; height: number }>({ width: 640, height: 850 });
+    // A photo-PDF's signature band below its (last) page, in screen pixels: as wide as the page, scaled with it
+    const pdfBandHeight = isPdf && photoBand && pageNumber === numPages ? (pageViewport.width * photoBand.height) / A4.width : 0;
 
     // Interaction Modes & OCR State
     const [mode, setMode] = useState<'text' | 'area'>('text');
@@ -709,6 +714,12 @@ export default function IntegratedDocumentViewer({
                 pdfDocRef.current = pdf;
                 setNumPages(pdf.numPages);
                 markLoaded(url);
+
+                if (!photoPage) {
+                    isPhotoPdf(pdf)
+                        .then((yes) => isMounted && setConvertedPhotoUrl(yes ? url : null))
+                        .catch(() => isMounted && setConvertedPhotoUrl(null));
+                }
             })
             .catch((err: any) => {
                 if (!isMounted) {
@@ -2103,11 +2114,13 @@ export default function IntegratedDocumentViewer({
                 {isPdf && showFile && (
                     <div
                         ref={pageBoxRef}
-                        className={cn("relative bg-white shadow-xl rounded-[4px] border border-slate-300 transition-all self-start", viewMode === 'text' && "hidden")}
+                        className={cn("relative bg-white shadow-xl rounded-[4px] border border-slate-300 transition-all self-start", pdfBandHeight > 0 && "rounded-b-none", viewMode === 'text' && "hidden")}
                         style={{
                             width: pageViewport.width ? `${pageViewport.width}px` : 'auto',
                             height: pageViewport.height ? `${pageViewport.height}px` : 'auto',
-                            minHeight: '400px'
+                            minHeight: '400px',
+                            // Room for the photo-PDF's signature band, which hangs below the page
+                            marginBottom: pdfBandHeight > 0 ? `${pdfBandHeight}px` : undefined,
                         }}
                         onMouseUp={handlePageTextSelection}
                     >
@@ -2133,9 +2146,19 @@ export default function IntegratedDocumentViewer({
                         {renderAreaOverlay()}
 
                         {/* Signature block on the last page, sized to the rendered page (the container may be taller: min-height) */}
-                        {signatureBlocks.length > 0 && pageNumber === numPages && (
+                        {signatureBlocks.length > 0 && pageNumber === numPages && !photoBand && (
                             <div className="pointer-events-none absolute left-0 top-0 z-30" style={{ width: `${pageViewport.width}px`, height: `${pageViewport.height}px` }}>
                                 <SignatureStampLayer blocks={signatureBlocks} />
+                            </div>
+                        )}
+
+                        {/* A photo-PDF: the page extended below the picture, where the signatures go (as in the signed copy) */}
+                        {pdfBandHeight > 0 && photoBand && (
+                            <div
+                                className="pointer-events-none absolute rounded-b-[4px] border border-t-0 border-slate-300 bg-white shadow-xl"
+                                style={{ left: '-1px', top: 'calc(100% + 1px)', width: `${pageViewport.width}px`, height: `${pdfBandHeight}px` }}
+                            >
+                                <SignatureStampLayer blocks={photoBand.blocks} />
                             </div>
                         )}
                     </div>

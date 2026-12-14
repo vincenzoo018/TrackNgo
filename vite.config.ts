@@ -26,6 +26,11 @@ export default defineConfig({
         emptyOutDir: false,
         rolldownOptions: {
             output: {
+                // The PDF.js worker ships as .mjs, and many web servers (nginx's own mime.types included) send .mjs as
+                // application/octet-stream: with nosniff the browser refuses to start the worker, so no PDF or photo
+                // opens (Word still does). Same file, .js name: every server sends it as JavaScript.
+                assetFileNames: (asset) =>
+                    asset.names.some((name) => name.endsWith('.mjs')) ? 'assets/[name]-[hash].js' : 'assets/[name]-[hash][extname]',
                 codeSplitting: {
                     groups: [
                         {

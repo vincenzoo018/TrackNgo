@@ -2,15 +2,17 @@
  * Signed copy. Each signatory's HR-registered signature is stamped automatically at the bottom of the last
  * page, side by side in signing order, with their name, position and date underneath. The same layout
  * (signatureBlocks) is drawn over the page in the viewer, so what people see is what the signed PDF carries.
- * PDFs are stamped in place, photos become a one-page PDF with the signatures on a band below the picture, and
+ * PDFs are stamped in place, photos become a one-page PDF with the signatures on a band below the picture (a photo
+ * already made into a searchable PDF at upload gets the same band), and
  * Word files get a Signatures table at the end of the document itself (signed-docx.ts). The copy is rebuilt after every signature and
  * attached to the document; it is final once it carries every signatory.
  */
-import { degrees, PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { degrees, PDFDocument, popGraphicsState, pushGraphicsState, rgb, StandardFonts, translate } from 'pdf-lib';
 import type { PDFFont, PDFImage, PDFPage } from 'pdf-lib';
 import { csrfHeaders } from '@/lib/csrf';
-import * as pdfjsLib from '@/lib/pdfjs';
 import { documentFileUrl } from '@/lib/document-files';
+import { isPhotoPdf } from '@/lib/ocr';
+import * as pdfjsLib from '@/lib/pdfjs';
 import { A4, attachmentsNeedingSignedCopy, BAND_BOTTOM, BLOCK_LAYOUT, photoSignatureBand, signatureBlocks, signersOf, stampableKind, TEXT_SCALE } from '@/lib/signature-layout';
 import type { SignableAttachment, SignatureBlock } from '@/lib/signature-layout';
 
@@ -183,6 +185,12 @@ async function stampPdf(
     try {
         const lastIndex = pdf.getPageCount() - 1;
         const page = pdf.getPage(lastIndex);
+
+        // A photo made into a searchable PDF at upload is signed like a photo: below the picture, never over it
+        if ((await isPhotoPdf(viewer)) && (await stampBelowPicture(pdf, page, blocks))) {
+            return pdf.save();
+        }
+
         const viewport = (await viewer.getPage(lastIndex + 1)).getViewport({
             scale: 1,
         });
@@ -202,6 +210,55 @@ async function stampPdf(
     }
 
     return pdf.save();
+}
+
+/**
+ * The page of a photo-PDF extended below the picture by the same white band a photo gets (photoSignatureBand, scaled
+ * to the page's width), carrying the signatures. The picture and its searchable text move up together, untouched.
+ * False when the page cannot be extended (it is then stamped in place, as any PDF).
+ */
+async function stampBelowPicture(pdf: PDFDocument, page: PDFPage, blocks: SignatureBlock[]): Promise<boolean> {
+    const band = photoSignatureBand(blocks);
+
+    if (band.height <= 0) {
+        return false;
+    }
+
+    const { width, height } = page.getSize();
+    const bandHeight = band.height * (width / A4.width);
+
+    // The page's own content moves up by the band. Not page.translateContent(): that wraps pdf-lib's drawing stream
+    // too, so the signatures drawn next would move up onto the picture. Nothing is drawn on this page before this.
+    page.node.normalize();
+    const moved = page.node.wrapContentStreams(
+        pdf.context.register(pdf.context.contentStream([pushGraphicsState(), translate(0, bandHeight)])),
+        pdf.context.register(pdf.context.contentStream([popGraphicsState()])),
+    );
+
+    if (!moved) {
+        return false;
+    }
+
+    page.setSize(width, height + bandHeight);
+
+    // A hairline where the picture ends and the signature band begins
+    page.drawLine({
+        start: { x: 0, y: bandHeight },
+        end: { x: width, y: bandHeight },
+        thickness: 0.5,
+        color: rgb(0.8, 0.82, 0.85),
+    });
+    await drawBlocks(
+        pdf,
+        page,
+        band.blocks,
+        { width, height: bandHeight },
+        (x, y) => [x, bandHeight - y],
+        0,
+        await embedFonts(pdf),
+    );
+
+    return true;
 }
 
 /** EXIF orientation of a JPEG (1 = stored upright; phones often store a portrait photo sideways with 6 or 8) */
