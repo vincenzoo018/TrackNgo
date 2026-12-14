@@ -62,6 +62,15 @@ class DocumentListController extends Controller
             ->orderBy('updated_at', 'desc')
             ->get();
 
+        // Released / completed documents: Download / Print lets people choose the file (main, supporting, digital copy)
+        $documents
+            ->filter(fn (Document $document) => in_array(strtolower((string) $document->status), self::FILE_CHOICE_STATUSES, true))
+            ->load(['attachments' => fn ($query) => $query
+                ->whereNull('superseded_at')
+                ->whereNotNull('file_path')
+                ->orderBy('attachment_id')
+                ->select(['attachment_id', 'document_id', 'file_name', 'file_path', 'signed_file_path', 'kind', 'source_attachment_id'])]);
+
         // Download / Print a paper copy (PIN asked first) for those who may open the document; a confidential one
         // keeps its title hidden from everyone else
         $viewer = request()->user();
@@ -69,6 +78,11 @@ class DocumentListController extends Controller
         foreach ($documents as $document) {
             $canOpen = $document->contentsVisibleTo($viewer);
             $document->setAttribute('can_download', $canOpen && (bool) ($document->signed_file_path ?: $document->attachment_path));
+            if ($canOpen && $document->relationLoaded('attachments')) {
+                $document->setAttribute('download_files', self::downloadFiles($document));
+            }
+            // The files themselves are not part of the list
+            $document->unsetRelation('attachments');
             if (!$canOpen) {
                 $document->setAttribute('title', $document->visibleTitle($viewer));
             }
@@ -80,6 +94,41 @@ class DocumentListController extends Controller
             'dbDocumentTypes' => $this->activeDocumentTypes(),
             'role'            => $role,
         ]);
+    }
+
+    /** Released documents are 'completed' too; 'archived' ones were finished before the Admin archived them */
+    private const FILE_CHOICE_STATUSES = ['completed', 'archived'];
+
+    /**
+     * What a finished document's Download / Print can give: the main file, then each supporting file and digital copy
+     * (named as on the document page). A signed file is given as its signed copy (variant=signed on the PIN export).
+     *
+     * @return list<array{key: string, label: string, signed: bool, attachment_id: int|null}>
+     */
+    private static function downloadFiles(Document $document): array
+    {
+        $files = [];
+        if ($document->signed_file_path || $document->attachment_path) {
+            $files[] = ['key' => 'main', 'label' => 'Main Document', 'signed' => (bool) $document->signed_file_path, 'attachment_id' => null];
+        }
+
+        $names = $document->attachments->pluck('file_name', 'attachment_id');
+        foreach ($document->attachments as $attachment) {
+            $label = match (true) {
+                !$attachment->isDigitalCopy()          => $attachment->file_name,
+                !$attachment->source_attachment_id     => 'Digital Copy (Word)',
+                default                                => ($names[$attachment->source_attachment_id]
+                    ?? preg_replace('/ - Digital copy\.docx$/i', '', (string) $attachment->file_name)) . ' — Digital Copy (Word)',
+            };
+            $files[] = [
+                'key'           => "att-{$attachment->attachment_id}",
+                'label'         => $label,
+                'signed'        => (bool) $attachment->signed_file_path,
+                'attachment_id' => $attachment->attachment_id,
+            ];
+        }
+
+        return $files;
     }
 
     /**

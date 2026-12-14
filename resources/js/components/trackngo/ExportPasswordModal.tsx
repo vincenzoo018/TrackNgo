@@ -3,6 +3,7 @@ import { Lock, Download, AlertCircle, ShieldCheck, Printer } from 'lucide-react'
 import React, { useState } from 'react';
 import { csrfHeaders } from '@/lib/csrf';
 import { openForPrinting, printableKind, printFile } from '@/lib/print-file';
+import { cn } from '@/lib/utils';
 import {
     BaseModal,
     ModalSection,
@@ -11,6 +12,16 @@ import {
     ModalSecondaryButton,
 } from './BaseModal';
 import { PinInput } from './DocumentPinFields';
+
+/** One file people can choose in the dialog (with variant 'signed': its signed copy) */
+export type ExportFileChoice = {
+    key: string;
+    label: string;
+    attachmentId: number | null;
+    variant: 'signed' | null;
+    /** Short tag shown with the name, e.g. "Signed" */
+    tag?: string;
+};
 
 type Props = {
     isOpen: boolean;
@@ -26,14 +37,20 @@ type Props = {
     identifier?: string;
     /** 'print' opens the browser's print window (printer, copies, paper size) for the verified file */
     mode?: 'download' | 'print';
+    /** Several files to choose from (the first is chosen at first); replaces attachmentId / variant */
+    files?: ExportFileChoice[];
 };
 
 /**
  * Every download / export asks for the account's 6-digit document PIN (checked by the server, locked after too
  * many wrong tries). Accounts without a PIN are sent to Profile Settings to set one.
  */
-export function ExportPasswordModal({ isOpen, onClose, documentId, attachmentId, variant = null, revisionId = null, onSuccess, identifier, mode = 'download' }: Props) {
+export function ExportPasswordModal({ isOpen, onClose, documentId, attachmentId: givenAttachmentId, variant: givenVariant = null, revisionId = null, onSuccess, identifier, mode = 'download', files = [] }: Props) {
     const printing = mode === 'print';
+    const [fileKey, setFileKey] = useState(files[0]?.key ?? null);
+    const chosen = files.find((f) => f.key === fileKey) ?? files[0] ?? null;
+    const attachmentId = chosen ? chosen.attachmentId : givenAttachmentId;
+    const variant = chosen ? chosen.variant : givenVariant;
     const [pin, setPin] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     // After the PIN check the file is laid out for printing, which takes a moment for long documents
@@ -164,6 +181,40 @@ export function ExportPasswordModal({ isOpen, onClose, documentId, attachmentId,
             }
         >
             <div className="space-y-5">
+                {files.length > 1 && (
+                    <ModalSection title={printing ? 'File to print' : 'File to download'}>
+                        <div role="radiogroup" aria-label={printing ? 'File to print' : 'File to download'} className="space-y-1.5">
+                            {files.map((file) => (
+                                <label
+                                    key={file.key}
+                                    className={cn(
+                                        'flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm transition-colors',
+                                        chosen?.key === file.key ? 'border-blue-500 bg-blue-50/60' : 'border-slate-200 hover:bg-slate-50',
+                                    )}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="export-file"
+                                        checked={chosen?.key === file.key}
+                                        onChange={() => setFileKey(file.key)}
+                                        disabled={isLoading}
+                                        className="h-4 w-4 shrink-0 accent-[#0066cc]"
+                                    />
+                                    <span className="min-w-0 flex-1 truncate text-slate-800" title={file.label}>{file.label}</span>
+                                    {file.tag && (
+                                        <span className={cn(
+                                            'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                                            file.variant === 'signed' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600',
+                                        )}>
+                                            {file.tag}
+                                        </span>
+                                    )}
+                                </label>
+                            ))}
+                        </div>
+                    </ModalSection>
+                )}
+
                 <ModalSection
                     title="Security Verification"
                     description="Enter your 6-digit document PIN (not your login password)."
