@@ -48,7 +48,6 @@ class DocumentListQuery
         return $this->whereInvolved(
             Document::with(self::RELATIONS)->whereNotIn(DB::raw('LOWER(status)'), ['completed', 'archived', Document::STATUS_VETOED]),
             $user,
-            ownDepartment: false,
             alsoVisible: fn (Builder $query) => $query->orWhere('status', 'pending_registration')
                 ->orWhere('status', 'approved')
                 // Internal documents are registered automatically; the clerk monitors their status and location
@@ -66,7 +65,6 @@ class DocumentListQuery
                 // Finished documents stay in the list ("Completed" tab) for the people who handled them
                 ->whereRaw("LOWER(status) <> 'archived'"),
             $user,
-            ownDepartment: true,
         );
     }
 
@@ -76,11 +74,11 @@ class DocumentListQuery
             // Finished documents stay in the list ("Approved" tab) for the people who handled them
             Document::with(self::RELATIONS)->whereRaw("LOWER(status) <> 'archived'"),
             $user,
-            ownDepartment: false,
-            // Every fixed-flow document at the Mayor's stage, while it is still being processed
+            // A fixed-flow document at the Mayor's stage with no named holder yet, while it is still being processed
             // (route-based documents reach the Mayor only when the Mayor is on their route)
             alsoVisible: fn (Builder $query) => $query->orWhere(fn ($stage) => $stage->whereIn('current_step_index', [4, 5, 6])
                 ->where('route_based', false)
+                ->whereNull('current_holder_id')
                 ->whereRaw("LOWER(status) NOT IN ('completed', 'approved', 'vetoed')")),
         );
     }
@@ -91,7 +89,6 @@ class DocumentListQuery
             // Finished documents stay in the list ("Completed" tab) for the people who handled them
             Document::with(self::RELATIONS)->whereRaw("LOWER(status) <> 'archived'"),
             $user,
-            ownDepartment: true,
         );
     }
 
@@ -149,34 +146,18 @@ class DocumentListQuery
     }
 
     /**
-     * Documents the user holds or filed, those $alsoVisible adds, those held by (and with $ownDepartment, owned by)
-     * their department or routed through it, and any routed to them personally.
+     * Documents the user personally takes part in (Document::scopePersonallyInvolving: filed, holds, sent / received,
+     * on the route, signs, or their office holds it with no named person) and those $alsoVisible adds for the role.
+     * Being in the office that owns or routed a document is not enough.
      */
-    private function whereInvolved(Builder $documents, User $user, bool $ownDepartment, ?Closure $alsoVisible = null): Builder
+    private function whereInvolved(Builder $documents, User $user, ?Closure $alsoVisible = null): Builder
     {
         return $documents
-            ->where(function ($query) use ($user, $ownDepartment, $alsoVisible) {
-                $query->where('current_holder_id', $user->id)
-                      ->orWhere('submitted_by', $user->id);
+            ->where(function (Builder $query) use ($user, $alsoVisible) {
+                $query->whereIn('documents.document_id', Document::query()->personallyInvolving($user)->select('documents.document_id'));
                 if ($alsoVisible) {
                     $alsoVisible($query);
                 }
-                if ($user->department_id) {
-                    $query->orWhere('current_holder_department_id', $user->department_id);
-                    if ($ownDepartment) {
-                        $query->orWhere('department_id', $user->department_id);
-                    }
-                    $query->orWhereHas('routingSlips', function ($q) use ($user) {
-                        $q->where('target_department_id', $user->department_id)
-                          ->orWhere('from_department_id', $user->department_id)
-                          ->orWhere('to_user_id', $user->id);
-                    });
-                }
-                $query->orWhereHas('routingSlips', function ($q) use ($user) {
-                    $q->where('to_user_id', $user->id);
-                });
-                // On the route chosen at filing, including stops the document has not reached yet
-                $query->orWhereHas('routeStops', fn ($q) => $q->where('user_id', $user->id));
             })
             ->orderBy('reference_number', 'asc');
     }

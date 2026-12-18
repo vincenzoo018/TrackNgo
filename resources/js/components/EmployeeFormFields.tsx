@@ -1,3 +1,4 @@
+import { RoleOptions } from '@/components/trackngo/RoleOptions';
 import { ContactVerifier } from '@/components/trackngo/ContactVerifier';
 import type { VerifiedContacts, VerifyChannel } from '@/components/trackngo/ContactVerifier';
 import { DocumentPinFields, PIN_RULES_HINT } from '@/components/trackngo/DocumentPinFields';
@@ -51,7 +52,8 @@ const PIN_EXEMPT_ROLES = ['CART'];
 export function roleNeedsPin(roles: any[], roleId: string | number): boolean {
     const role = roles.find(r => String(r.role_id) === String(roleId));
 
-    return !role || !PIN_EXEMPT_ROLES.includes(role.role_name);
+    // A custom role follows the built-in role it is based on
+    return !role || !PIN_EXEMPT_ROLES.includes(role.base_role_name ?? role.role_name);
 }
 
 type PinMode = Props['pinMode'];
@@ -192,9 +194,7 @@ export function EmployeeFormFields({ data, setData, errors, departments, roles, 
                         className={`w-full rounded-xl border px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20 ${errors.role_id ? 'border-red-500' : 'border-[var(--tng-slate-200)]'}`}
                     >
                         <option value="">Select Role</option>
-                        {roles.map(role => (
-                            <option key={role.role_id} value={role.role_id}>{role.role_name}</option>
-                        ))}
+                        <RoleOptions roles={roles} />
                     </select>
                     {errors.role_id && <p className="text-xs text-red-500">{errors.role_id}</p>}
                 </div>

@@ -15,7 +15,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Who shares the Mayor's desk is read once per request (or job)
+        $this->app->scoped(\App\Services\Document\MayorDesk::class);
     }
 
     /**

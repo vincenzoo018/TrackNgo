@@ -29,7 +29,8 @@ class MayoralActionService
     /** Whether $official is the City Mayor (an Acting Mayor receives and acts in the Mayor's place) */
     public static function isMayor(?User $official): bool
     {
-        return (bool) $official?->hasRole('Mayor');
+        // The City Mayor's own account, not an Executive Assistant (a custom role based on the Mayor)
+        return (bool) $official?->isOfficial('Mayor');
     }
 
     /** The document reached the Mayor (or the Acting Mayor): the 10 calendar days start, once. */
@@ -138,7 +139,7 @@ class MayoralActionService
             ->whereRaw('LOWER(status) NOT IN (' . implode(', ', array_fill(0, count(Document::CLOSED_STATUSES), '?')) . ')', Document::CLOSED_STATUSES)
             ->orderBy('mayor_action_due_date')
             ->get()
-            ->filter(fn (Document $document) => $document->contentsVisibleTo($viewer) || $viewer->hasRole('Mayor'))
+            ->filter(fn (Document $document) => $document->contentsVisibleTo($viewer) || $viewer->isOfficial('Mayor'))
             ->map(fn (Document $document) => [
                 'document_id'      => $document->document_id,
                 'reference_number' => $document->reference_number,

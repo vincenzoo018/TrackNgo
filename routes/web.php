@@ -28,7 +28,7 @@ Route::middleware('guest')->prefix('forgot-password')->group(function () {
 });
 
 // Authenticated Role Routes
-Route::middleware(['auth', 'active'])->group(function () {
+Route::middleware(['auth', 'active', 'module'])->group(function () {
 
     // Filing and processing documents: CART only monitors, so it is kept out of every write below
     Route::middleware('not-role:CART')->group(function () {
@@ -50,6 +50,8 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::post('/documents/{id}/approve-route', [\App\Http\Controllers\DocumentController::class, 'approveAndRouteToReceiving'])->name('documents.approveRoute');
         // Route-based documents: approve and pass to the next person on the route chosen at filing
         Route::post('/documents/{id}/approve-next', [\App\Http\Controllers\DocumentController::class, 'approveOnRoute'])->name('documents.approveNext');
+        // At the Mayor's step only (the Mayor or an Executive Assistant): add a signer, or pass the step on
+        Route::post('/documents/{id}/reroute', [\App\Http\Controllers\DocumentController::class, 'reroute'])->whereNumber('id')->name('documents.reroute');
         Route::post('/documents/{id}/archive', [\App\Http\Controllers\DocumentController::class, 'archiveDocument'])->name('documents.archive');
         Route::post('/documents/{id}/comments', [\App\Http\Controllers\DocumentController::class, 'addComment'])->name('documents.comments');
         Route::get('/documents/{id}/comments', [\App\Http\Controllers\DocumentController::class, 'getComments'])->name('documents.getComments');
@@ -186,6 +188,12 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::post('/departments', [\App\Http\Controllers\Admin\DepartmentController::class, 'store'])->name('admin.departments.store');
         Route::put('/departments/{department}', [\App\Http\Controllers\Admin\DepartmentController::class, 'update'])->name('admin.departments.update');
         Route::delete('/departments/{department}', [\App\Http\Controllers\Admin\DepartmentController::class, 'destroy'])->name('admin.departments.destroy');
+
+        // Roles: custom roles (Secretary, Executive Assistant, ...) on top of the built-in ones, with their menu modules
+        Route::get('/roles', [\App\Http\Controllers\Admin\RoleController::class, 'index'])->name('admin.roles.index');
+        Route::post('/roles', [\App\Http\Controllers\Admin\RoleController::class, 'store'])->name('admin.roles.store');
+        Route::put('/roles/{role}', [\App\Http\Controllers\Admin\RoleController::class, 'update'])->whereNumber('role')->name('admin.roles.update');
+        Route::delete('/roles/{role}', [\App\Http\Controllers\Admin\RoleController::class, 'destroy'])->whereNumber('role')->name('admin.roles.destroy');
 
         // Admin Overrides. There is no delete: documents are official records and nobody deletes them, not even the
         // Admin (the Delete button and DELETE /admin/documents/{id} were removed in Dec 2026)

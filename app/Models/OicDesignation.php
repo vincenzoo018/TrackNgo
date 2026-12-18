@@ -16,6 +16,12 @@ class OicDesignation extends Model
     public const ROLE_MAYOR = 'Mayor';
     public const ROLE_DEPARTMENT_HEAD = 'Department Head';
 
+    /**
+     * Set on the standing authority of an Executive Assistant (MayorDesk::authorityFor, never saved): their role's
+     * name, e.g. "Executive Assistant". They act "By authority of the City Mayor", not under a designation order.
+     */
+    public ?string $standingTitle = null;
+
     protected $fillable = [
         'designating_user_id', 'designated_user_id', 'role_covered', 'department_id', 'start_date', 'end_date',
         'designation_order_number', 'remarks', 'created_by', 'ended_at', 'ended_by',
@@ -56,6 +62,10 @@ class OicDesignation extends Model
     /** "Acting Mayor" / "OIC, City Engineer's Office" */
     public function title(): string
     {
+        if ($this->standingTitle !== null) {
+            return $this->standingTitle;
+        }
+
         return $this->role_covered === self::ROLE_MAYOR
             ? 'Acting Mayor'
             : 'OIC, ' . ($this->department?->department_name ?? 'Department Head');
@@ -64,6 +74,10 @@ class OicDesignation extends Model
     /** "Acting Mayor per Designation Order No. 12, s. 2026" */
     public function reference(): string
     {
+        if ($this->standingTitle !== null) {
+            return \App\Services\Document\MayorDesk::AUTHORITY;
+        }
+
         return $this->title() . ' per Designation Order No. ' . $this->designation_order_number;
     }
 

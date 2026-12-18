@@ -76,7 +76,7 @@ export default function ProfileShow() {
     const middleName = user.middle_name || '';
     const fullName = [firstName, middleName, lastName].filter(Boolean).join(' ') || user.name || '';
 
-    const roleName = user.role?.role_name ?? ROLE_LABELS[userRole] ?? 'User';
+    const roleName = user.role_label ?? user.role?.role_name ?? ROLE_LABELS[userRole] ?? 'User';
     const deptName = user.department?.department_name ?? 'Not Assigned';
 
     // Document PIN asked before downloads / exports

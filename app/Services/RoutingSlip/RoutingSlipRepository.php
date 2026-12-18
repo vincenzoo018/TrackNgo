@@ -59,26 +59,11 @@ class RoutingSlipRepository
 
         if (!$isFullAccess) {
             $query->where(function ($q) use ($user) {
-                // User is directly involved as sender or recipient
+                // Slips they sent or received, and the slips of documents they personally take part in; slips merely
+                // from or to their office are not enough
                 $q->where('from_user_id', $user->id)
-                  ->orWhere('to_user_id', $user->id);
-
-                // Department involvement (origin or destination)
-                if ($user->department_id) {
-                    $q->orWhere('from_department_id', $user->department_id)
-                      ->orWhere('target_department_id', $user->department_id);
-                }
-
-                // Relevant to user's documents (submitted or held)
-                $q->orWhereHas('document', function ($docQuery) use ($user) {
-                    $docQuery->where('submitted_by', $user->id)
-                             ->orWhere('current_holder_id', $user->id);
-
-                    if ($user->department_id) {
-                        $docQuery->orWhere('department_id', $user->department_id)
-                                 ->orWhere('current_holder_department_id', $user->department_id);
-                    }
-                });
+                  ->orWhere('to_user_id', $user->id)
+                  ->orWhereIn('document_id', Document::query()->personallyInvolving($user)->select('documents.document_id'));
             });
         }
 

@@ -134,7 +134,9 @@ class DocumentRoute
      */
     private function clerks(): array
     {
-        $clerk = User::with('department')->where('is_active', true)->whereHas('role', fn ($q) => $q->where('role_name', 'Receiving Clerk'))->first();
+        // The Receiving Clerk's own account before a custom role based on it
+        $clerk = User::with('department')->where('is_active', true)->whereHas('role', fn ($q) => $q->where('role_name', 'Receiving Clerk'))
+            ->orderByRaw('CASE WHEN custom_role_id IS NULL THEN 0 ELSE 1 END')->first();
         $clerkIds = User::whereHas('role', fn ($q) => $q->where('role_name', 'Receiving Clerk'))->pluck('id')->map(fn ($id) => (int) $id)->all();
 
         return [$clerk, $clerkIds];
@@ -158,9 +160,9 @@ class DocumentRoute
             ->countBy(fn (RoutingSlip $slip) => (int) ($slip->acting_for_user_id ?? $slip->from_user_id))
             ->all();
         $clerkReturns = array_sum(array_intersect_key($returnsBy, array_flip($clerkIds)));
-        // Who actually approved each official's stop when an Officer-in-Charge did it
+        // Who actually approved each official's stop when an Officer-in-Charge (or the Mayor's Executive Assistant) did it
         $actedBy = $slips->filter(fn (RoutingSlip $slip) => $slip->acting_for_user_id && in_array($slip->action, ['route', 'forward', 'approve', 'veto'], true))
-            ->mapWithKeys(fn (RoutingSlip $slip) => [(int) $slip->acting_for_user_id => $slip->fromUser?->name])
+            ->mapWithKeys(fn (RoutingSlip $slip) => [(int) $slip->acting_for_user_id => $slip->fromUser])
             ->all();
         $veto = $document->mayoralActions->firstWhere('action', MayoralAction::VETOED);
 
@@ -202,7 +204,7 @@ class DocumentRoute
             }
 
             $user = $stop->user;
-            $isVetoStop = $veto && $stop->approved_at === null && $user?->hasRole('Mayor');
+            $isVetoStop = $veto && $stop->approved_at === null && $user?->isOfficial('Mayor');
             // Paper is handed on rather than approved in the system
             $paper = (bool) $document->is_physical;
             $step = match (true) {
@@ -223,7 +225,8 @@ class DocumentRoute
                 $step['tone'] = self::TONE_WARNING;
             }
             if (isset($actedBy[(int) $stop->user_id]) && $step['status'] === self::DONE) {
-                $step['acting'] = "{$step['label']} by {$actedBy[(int) $stop->user_id]} (Officer-in-Charge)";
+                $by = $actedBy[(int) $stop->user_id];
+                $step['acting'] = "{$step['label']} by {$by?->name} (" . $this->actingTitle($by) . ')';
             }
             $step['returns'] = $returnsBy[(int) $stop->user_id] ?? 0;
             $steps[] = $step;
@@ -247,8 +250,7 @@ class DocumentRoute
 
         // Returned: the uploader's step is the current one (set above)
         if ($returned && $document->held_for_user_id && $document->currentHolder) {
-            $designation = $this->oic->activeFor($document->held_for_user_id);
-            $steps[0]['acting'] = 'With ' . $document->currentHolder->name . ($designation ? ", {$designation->reference()}" : ' (Officer-in-Charge)');
+            $steps[0]['acting'] = $this->withHolder($document);
         }
 
         // Otherwise the first step still to do is the current one; it shows what is happening now
@@ -258,8 +260,7 @@ class DocumentRoute
                     $steps[$i]['status'] = self::CURRENT;
                     [$steps[$i]['detail'], $steps[$i]['tone']] = $this->liveStatus($document, $slips, $steps[$i]);
                     if ($document->held_for_user_id && $document->currentHolder) {
-                        $designation = $this->oic->activeFor($document->held_for_user_id);
-                        $steps[$i]['acting'] = 'With ' . $document->currentHolder->name . ($designation ? ", {$designation->reference()}" : ' (Officer-in-Charge)');
+                        $steps[$i]['acting'] = $this->withHolder($document);
                     }
                     break;
                 }
@@ -373,6 +374,26 @@ class DocumentRoute
                 'approved_at' => $stop->approved_at?->toIso8601String(),
             ])->values()->all(),
         ];
+    }
+
+    /** "With Juan Cruz, Acting Mayor per Designation Order No. 12" / "With Jim Prudente (Executive Assistant, by authority of the City Mayor)" */
+    private function withHolder(Document $document): string
+    {
+        $holder = $document->currentHolder;
+        $designation = $this->oic->activeFor($document->held_for_user_id);
+        if ($designation && (int) $designation->designated_user_id === (int) $holder->id) {
+            return "With {$holder->name}, {$designation->reference()}";
+        }
+
+        return "With {$holder->name} (" . $this->actingTitle($holder) . ')';
+    }
+
+    /** How someone who acted in an official's place is described */
+    private function actingTitle(?User $actor): string
+    {
+        $desk = app(MayorDesk::class);
+
+        return $actor && $desk->isAssistant($actor) ? $desk->actingLabel($actor) : 'Officer-in-Charge';
     }
 
     private function releasedBy(Document $document): string

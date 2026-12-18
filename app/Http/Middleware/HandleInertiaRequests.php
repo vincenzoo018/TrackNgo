@@ -61,6 +61,12 @@ class HandleInertiaRequests extends Middleware
                 'name'  => $user->name,
                 'email' => $user->email,
                 'role'  => $roleMap[$roleName] ?? 'receiving',
+                // The role name to show: a custom role's own name (Secretary, Executive Assistant, ...)
+                'role_label' => $user->role_label,
+                // A custom role opens only the menu modules ticked for it (null: every module of the role)
+                'modules' => $user->allowedModules(),
+                // The Mayor and the Executive Assistants share documents at the Mayor's step (MayorDesk)
+                'mayor_desk' => $roleName === 'mayor' ? app(\App\Services\Document\MayorDesk::class)->members() : null,
                 'department_id' => $user->department_id,
                 'department_name' => $user->department->department_name ?? null,
                 // Signatures are registered by HR; the image itself is never shared

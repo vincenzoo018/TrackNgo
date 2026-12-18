@@ -435,12 +435,12 @@ class ArtaComplianceTest extends TestCase
         $this->actingAs($this->clerk)->post("/documents/{$doc->document_id}/release")->assertSessionHasNoErrors();
         $this->assertSame('completed', $doc->refresh()->status);
 
-        // Offered to those who may open it, not to an office it never passed through
+        // Offered to those who took part in it; someone it never passed through does not even see it listed
         $row = fn (User $user, string $url) => collect($this->actingAs($user)->get($url)->assertOk()->viewData('page')['props']['dbDocuments'])
             ->firstWhere('document_id', $doc->document_id);
         $this->assertTrue($row($this->clerk, '/receiving/archived')['can_download']);
         $this->assertTrue($row($this->engineer, '/department-head/archived')['can_download']);
-        $this->assertFalse($row($this->budget, '/department-head/archived')['can_download']);
+        $this->assertNull($row($this->budget, '/department-head/archived'));
 
         // The document PIN first, every time; printing is recorded as a print
         $this->clerk->forceFill(['document_pin' => Hash::make('135790')])->save();
@@ -490,8 +490,8 @@ class ArtaComplianceTest extends TestCase
             ['key' => "att-{$copy->attachment_id}", 'label' => 'site-photo.jpg — Digital Copy (Word)', 'signed' => false, 'attachment_id' => $copy->attachment_id],
         ], $released['download_files']);
         $this->assertArrayNotHasKey('attachments', $released);
-        // Not offered to an office the document never passed through
-        $this->assertArrayNotHasKey('download_files', $row($this->budget, '/department-head/archived'));
+        // Not listed for someone the document never passed through
+        $this->assertNull($row($this->budget, '/department-head/archived'));
 
         // The chosen file after the PIN: a signed supporting file comes as its signed copy, and the print is recorded
         $this->clerk->forceFill(['document_pin' => Hash::make('135790')])->save();

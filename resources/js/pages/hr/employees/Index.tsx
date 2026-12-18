@@ -1,3 +1,4 @@
+import { RoleOptions } from '@/components/trackngo/RoleOptions';
 import { Head, Link, router } from '@inertiajs/react';
 import { Users, Filter, UserPlus, Mail, Phone, Edit, Trash2, Building2, ShieldCheck, UserX } from 'lucide-react';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
@@ -19,6 +20,9 @@ type Employee = {
     is_active: number;
     department: { department_id: number; department_name: string };
     role: { role_id: number; role_name: string };
+    /** The custom role when the account has one (Admin → Roles) */
+    role_choice?: number;
+    role_label?: string;
 };
 
 type Props = {
@@ -57,7 +61,7 @@ export default function EmployeeIndex({ dbEmployees, dbDepartments = [], dbRoles
             if (activeTab === 'active' && !emp.is_active) return false;
             if (activeTab === 'inactive' && emp.is_active) return false;
             if (deptFilter !== 'all' && String(emp.department?.department_id) !== deptFilter) return false;
-            if (roleFilter !== 'all' && String(emp.role?.role_id) !== roleFilter) return false;
+            if (roleFilter !== 'all' && String(emp.role_choice ?? emp.role?.role_id) !== roleFilter) return false;
 
             const q = searchQuery.toLowerCase();
             return (
@@ -184,9 +188,7 @@ export default function EmployeeIndex({ dbEmployees, dbDepartments = [], dbRoles
                         className="rounded-lg border border-[var(--tng-slate-200)] bg-white px-3 py-2 text-sm text-[var(--tng-slate-600)] hover:border-[var(--tng-blue-300)] transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--tng-blue-500)]/20"
                     >
                         <option value="all">All Roles</option>
-                        {dbRoles.map((r: any) => (
-                            <option key={r.role_id} value={String(r.role_id)}>{r.role_name}</option>
-                        ))}
+                        <RoleOptions roles={dbRoles} />
                     </select>
                 </div>
 
@@ -219,7 +221,7 @@ export default function EmployeeIndex({ dbEmployees, dbDepartments = [], dbRoles
                                             </div>
                                         </td>
                                         <td className="px-4 py-3 whitespace-nowrap text-[13px] font-normal text-slate-700">
-                                            <div className="text-slate-900 text-[13px] font-normal">{emp.role?.role_name || 'No Role'}</div>
+                                            <div className="text-slate-900 text-[13px] font-normal">{emp.role_label || emp.role?.role_name || 'No Role'}</div>
                                             <div className="text-slate-500 text-[12px]">{emp.department?.department_name || 'No Department'}</div>
                                         </td>
                                         <td className="px-4 py-3 whitespace-nowrap space-y-0.5 text-[13px] font-normal text-slate-700">

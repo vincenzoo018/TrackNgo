@@ -406,7 +406,9 @@ class StoreDocumentRequest extends FormRequest
         if (!$type?->requiresMayoralAction()) {
             return;
         }
+        // The City Mayor's own account (an Executive Assistant does not count)
         $hasMayor = User::whereIn('id', collect($this->input('route'))->pluck('user_id'))
+            ->whereNull('custom_role_id')
             ->whereHas('role', fn ($q) => $q->where('role_name', 'Mayor'))
             ->exists();
         if (!$hasMayor) {

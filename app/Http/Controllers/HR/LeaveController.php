@@ -67,7 +67,7 @@ class LeaveController extends Controller
                 'role'       => $u->role?->role_name,
                 'department' => $u->department?->department_name,
                 // The Mayor and Department Heads may get an Officer-in-Charge while on leave
-                'needs_oic'  => in_array($u->role?->role_name, OicService::COVERABLE_ROLES, true),
+                'needs_oic'  => in_array($u->role?->role_name, OicService::COVERABLE_ROLES, true) && !$u->custom_role_id,
             ])->values(),
             'officers'   => $people->reject(fn (User $u) => in_array($u->role?->role_name, ['CART', 'Receiving Clerk'], true))
                 ->map(fn (User $u) => ['id' => $u->id, 'name' => $u->name, 'role' => $u->role?->role_name, 'department' => $u->department?->department_name, 'has_signature' => !empty($u->signature)])
@@ -130,7 +130,7 @@ class LeaveController extends Controller
 
         $designation = null;
         if (!empty($data['designated_user_id'])) {
-            if (!in_array($leave->employee?->role?->role_name, OicService::COVERABLE_ROLES, true)) {
+            if (!in_array($leave->employee?->role?->role_name, OicService::COVERABLE_ROLES, true) || $leave->employee?->custom_role_id) {
                 throw ValidationException::withMessages(['designated_user_id' => 'Only the Mayor or a Department Head is covered by an Officer-in-Charge.']);
             }
             // The OIC designation is validated and saved first: if it is refused, the leave stays pending

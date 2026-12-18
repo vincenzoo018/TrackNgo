@@ -1,3 +1,4 @@
+import { RoleOptions } from '@/components/trackngo/RoleOptions';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
 import TableActionButtons from '@/components/trackngo/TableActionButtons';
@@ -49,6 +50,9 @@ import { StatCard } from '@/components/trackngo/StatCard';
 type RoleItem = {
     role_id: number;
     role_name: string;
+    /** A custom role (Admin → Roles): the built-in role it is based on */
+    base_role_id?: number | null;
+    base_role_name?: string | null;
 };
 
 type DepartmentItem = {
@@ -67,6 +71,9 @@ type UserItem = {
     mobile_number: string | null;
     is_active: number | boolean;
     role_id: number;
+    /** The role shown and chosen on the forms: the custom role when the account has one */
+    role_choice?: number;
+    role_label?: string;
     department_id: number;
     role?: RoleItem;
     department?: DepartmentItem;
@@ -113,13 +120,13 @@ export default function UserAccounts({ dbUsers = [], dbDepartments = [], dbRoles
         return dbUsers.filter((user) => {
             const fullName = `${user.first_name || ''} ${user.middle_name || ''} ${user.last_name || ''} ${user.name || ''}`.toLowerCase();
             const email = (user.email || '').toLowerCase();
-            const role = (user.role?.role_name || '').toLowerCase();
+            const role = (user.role_label || user.role?.role_name || '').toLowerCase();
             const dept = (user.department?.department_name || '').toLowerCase();
             const phone = (user.mobile_number || '').toLowerCase();
             const q = searchQuery.toLowerCase().trim();
 
             const matchesSearch = !q || fullName.includes(q) || email.includes(q) || role.includes(q) || dept.includes(q) || phone.includes(q);
-            const matchesRole = selectedRoleFilter === 'all' || String(user.role_id) === selectedRoleFilter;
+            const matchesRole = selectedRoleFilter === 'all' || String(user.role_choice ?? user.role_id) === selectedRoleFilter;
             const matchesDept = selectedDeptFilter === 'all' || String(user.department_id) === selectedDeptFilter;
             const isActive = Boolean(user.is_active);
             const matchesStatus =
@@ -336,11 +343,7 @@ export default function UserAccounts({ dbUsers = [], dbDepartments = [], dbRoles
                                 className="rounded-lg border border-[var(--tng-slate-200)] bg-white px-3 py-2 text-xs font-medium text-[var(--tng-slate-700)] outline-none transition-all focus:border-[var(--tng-blue-500)] cursor-pointer"
                             >
                                 <option value="all">All Roles ({dbRoles.length})</option>
-                                {dbRoles.map((r) => (
-                                    <option key={r.role_id} value={r.role_id}>
-                                        {r.role_name}
-                                    </option>
-                                ))}
+                                <RoleOptions roles={dbRoles} />
                             </select>
 
                             {/* Department filter */}
@@ -396,7 +399,7 @@ export default function UserAccounts({ dbUsers = [], dbDepartments = [], dbRoles
                             </thead>
                             <tbody className="divide-y divide-[var(--tng-slate-200)]">
                                 {paginatedUsers.map((user) => {
-                                    const roleName = user.role?.role_name || 'Unassigned';
+                                    const roleName = user.role_label || user.role?.role_name || 'Unassigned';
                                     const deptName = user.department?.department_name || 'None Assigned';
                                     const isActive = Boolean(user.is_active);
                                     const initials = `${user.first_name?.[0] || ''}${user.last_name?.[0] || ''}`.toUpperCase() || 'U';
@@ -786,11 +789,7 @@ function UserAccountFields({
                                 onChange={(e) => setData('role_id', Number(e.target.value))}
                                 className={selectClass}
                             >
-                                {roles.map((r) => (
-                                    <option key={r.role_id} value={r.role_id}>
-                                        {r.role_name}
-                                    </option>
-                                ))}
+                                <RoleOptions roles={roles} />
                             </select>
                         )}
                     </ModalField>
@@ -984,7 +983,7 @@ function EditUserModal({
         email: user.email || '',
         password: '',
         department_id: user.department_id || departments[0]?.department_id || '',
-        role_id: user.role_id || roles[0]?.role_id || '',
+        role_id: user.role_choice || user.role_id || roles[0]?.role_id || '',
         mobile_number: user.mobile_number || '',
         is_active: user.is_active ? 1 : 0,
         // Filled only to reset a forgotten document PIN
@@ -1048,7 +1047,7 @@ function EditUserModal({
                 departments={departments}
                 showPassword={showPassword}
                 setShowPassword={setShowPassword}
-                lockedRoleName={isHr ? (user.role?.role_name || 'Assigned Role') : undefined}
+                lockedRoleName={isHr ? (user.role_label || user.role?.role_name || 'Assigned Role') : undefined}
                 pinMode={isOwnAccount ? 'hidden' : 'reset'}
                 hasPin={Boolean(user.has_document_pin)}
                 verification={{ verified, onVerified: markVerified, savedEmail: user.email, savedMobile: user.mobile_number, userId: user.id, mobileCodeRequired: smsCodeRequired }}
@@ -1084,12 +1083,12 @@ function OverrideAccessModal({
     isHr?: boolean;
 }) {
     const { data, setData, post, processing, errors } = useForm({
-        role_id: user.role_id || roles[0]?.role_id || '',
+        role_id: user.role_choice || user.role_id || roles[0]?.role_id || '',
         department_id: user.department_id || departments[0]?.department_id || '',
         is_active: user.is_active ? 1 : 0,
     });
 
-    const currentRoleName = user.role?.role_name || 'Unassigned';
+    const currentRoleName = user.role_label || user.role?.role_name || 'Unassigned';
     const currentDeptName = user.department?.department_name || 'Unassigned';
 
     const handleOverride = (e: React.FormEvent) => {
@@ -1185,11 +1184,7 @@ function OverrideAccessModal({
                                     onChange={(e) => setData('role_id', Number(e.target.value))}
                                     className="w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-purple-950 outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-500/15"
                                 >
-                                    {roles.map((r) => (
-                                        <option key={r.role_id} value={r.role_id}>
-                                            {r.role_name}
-                                        </option>
-                                    ))}
+                                    <RoleOptions roles={roles} />
                                 </select>
                             </ModalField>
                         )}

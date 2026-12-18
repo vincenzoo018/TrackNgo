@@ -34,7 +34,7 @@ use Laravel\Fortify\TwoFactorAuthenticatable;
  * @property-read Collection<int, Membership> $teamMemberships
  * @property-read Collection<int, Team> $teams
  */
-#[Fillable(['first_name', 'middle_name', 'last_name', 'email', 'password', 'current_team_id', 'avatar', 'role_id', 'department_id', 'mobile_number', 'is_active', 'signature'])]
+#[Fillable(['first_name', 'middle_name', 'last_name', 'email', 'password', 'current_team_id', 'avatar', 'role_id', 'custom_role_id', 'department_id', 'mobile_number', 'is_active', 'signature'])]
 #[Hidden(['password', 'document_pin', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token', 'signature'])]
 class User extends Authenticatable implements PasskeyUser
 {
@@ -50,6 +50,8 @@ class User extends Authenticatable implements PasskeyUser
         'name',
         'has_signature',
         'has_document_pin',
+        'role_label',
+        'role_choice',
     ];
 
     /**
@@ -83,6 +85,27 @@ class User extends Authenticatable implements PasskeyUser
         );
     }
 
+    /** The role name to show: the custom role's name when there is one ("Executive Assistant"), else the built-in one */
+    protected function roleLabel(): \Illuminate\Database\Eloquent\Casts\Attribute
+    {
+        return \Illuminate\Database\Eloquent\Casts\Attribute::make(
+            get: fn (mixed $value, array $attributes) => \App\Support\RoleCatalog::label(
+                isset($attributes['role_id']) ? (int) $attributes['role_id'] : null,
+                isset($attributes['custom_role_id']) ? (int) $attributes['custom_role_id'] : null,
+            ),
+        );
+    }
+
+    /** The choice the account forms show and send back: the custom role's id, else the built-in role's */
+    protected function roleChoice(): \Illuminate\Database\Eloquent\Casts\Attribute
+    {
+        return \Illuminate\Database\Eloquent\Casts\Attribute::make(
+            get: fn (mixed $value, array $attributes) => isset($attributes['custom_role_id'])
+                ? (int) $attributes['custom_role_id']
+                : (isset($attributes['role_id']) ? (int) $attributes['role_id'] : null),
+        );
+    }
+
     /** Whether the account has a document PIN (asked before downloads; the PIN itself stays hidden). */
     protected function hasDocumentPin(): \Illuminate\Database\Eloquent\Casts\Attribute
     {
@@ -96,9 +119,50 @@ class User extends Authenticatable implements PasskeyUser
     public function submittedDocuments() { return $this->hasMany(Document::class, 'submitted_by', 'id'); }
     public function receivedSlips() { return $this->hasMany(RoutingSlip::class, 'received_by', 'id'); }
     public function signatures() { return $this->hasMany(DigitalSignature::class, 'signed_by_user_id', 'id'); }
+    protected static function booted(): void
+    {
+        // A changed account may join or leave the Mayor's desk
+        static::saved(function () {
+            if (app()->resolved(\App\Services\Document\MayorDesk::class)) {
+                app(\App\Services\Document\MayorDesk::class)->flush();
+            }
+        });
+    }
+
     public function hasRole(string $roleName): bool
     {
         return $this->role && $this->role->role_name === $roleName;
+    }
+
+    /** The custom role (Secretary, Executive Assistant, ...) the Administrator gave this account, if any */
+    public function customRole() { return $this->belongsTo(Role::class, 'custom_role_id', 'role_id'); }
+
+    public function hasCustomRole(): bool
+    {
+        return $this->custom_role_id !== null;
+    }
+
+    /**
+     * The office holder itself, not a custom role based on it: the City Mayor (not the Executive Assistant), a
+     * Department Head (not the office Secretary). Who must sign an ordinance, who heads an office, who vetoes.
+     */
+    public function isOfficial(string $roleName): bool
+    {
+        return $this->hasRole($roleName) && !$this->hasCustomRole();
+    }
+
+    /**
+     * The menu modules this account may open (RoleCatalog::MODULES keys), or null for every module of its role.
+     *
+     * @return list<string>|null
+     */
+    public function allowedModules(): ?array
+    {
+        if (!$this->hasCustomRole()) {
+            return null;
+        }
+
+        return array_values((array) (\App\Support\RoleCatalog::find((int) $this->custom_role_id)?->modules ?? []));
     }
 
     /** e.g. "documents.edit_metadata" (config/document_permissions.php) */

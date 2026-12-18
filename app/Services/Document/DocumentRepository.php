@@ -4,27 +4,20 @@ namespace App\Services\Document;
 
 use App\Models\Document;
 use App\Models\User;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 
 class DocumentRepository
 {
     /**
-     * Query documents scoped to user role and department.
+     * Documents the user may list (see Document::scopePersonallyInvolving).
      */
     public function getDocumentsForUser(User $user): Collection
     {
         $query = Document::with(['submitter', 'department', 'type', 'currentHolder', 'currentHolderDepartment']);
 
-        $roleName = $user->role->role_name ?? '';
-        if (!in_array($roleName, ['Admin', 'Mayor'])) {
-            $query->where(function (Builder $q) use ($user) {
-                if ($user->department_id) {
-                    $q->where('current_holder_department_id', $user->department_id);
-                }
-                $q->orWhere('current_holder_id', $user->id)
-                  ->orWhere('submitted_by', $user->id);
-            });
+        // The documents the user personally takes part in (the Admin and CART: all)
+        if (!$user->hasFullAccess()) {
+            $query->personallyInvolving($user);
         }
 
         return $query->orderBy('created_at', 'desc')->get();

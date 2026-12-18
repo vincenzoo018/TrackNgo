@@ -827,7 +827,8 @@ export function DocumentDetailView({
                                         <span>{errors.signature}</span>
                                     </p>
                                 )}
-                                {doc.compliance?.viewer_acting_for && (
+                                {/* An Officer-in-Charge's designation (an Executive Assistant's buttons already say "for the Mayor") */}
+                                {doc.compliance?.viewer_acting_for && !doc.compliance.acting?.standing && (
                                     <p className="flex items-start gap-2 rounded-lg border border-violet-200 bg-violet-50 p-3 text-[13px] text-violet-900">
                                         <UserCheck className="mt-0.5 h-4 w-4 shrink-0" />
                                         <span>

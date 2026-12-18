@@ -4,6 +4,7 @@ namespace App\Services\User;
 
 use App\Models\Role;
 use App\Models\User;
+use App\Support\RoleCatalog;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -28,13 +29,35 @@ class AccountGuard
         return (bool) $user?->hasRole('Admin');
     }
 
-    /** The roles $actor may give to an account */
+    /** The roles $actor may give to an account: the built-in ones and the custom roles (Admin → Roles) */
     public static function assignableRoles(User $actor)
     {
+        $adminManaged = Role::whereNull('base_role_id')->whereIn('role_name', self::ADMIN_MANAGED_ROLES)->pluck('role_id');
+
         return Role::query()
-            ->when(!self::isAdmin($actor), fn ($q) => $q->whereNotIn('role_name', self::ADMIN_MANAGED_ROLES))
+            ->when(!self::isAdmin($actor), fn ($q) => $q
+                ->whereNotIn('role_id', $adminManaged)
+                // nor a custom role based on HR or Admin
+                ->where(fn ($q) => $q->whereNull('base_role_id')->orWhereNotIn('base_role_id', $adminManaged)))
             ->orderBy('role_id')
             ->get();
+    }
+
+    /**
+     * The columns an account form's role choice is saved as: a built-in role as itself; a custom role (Secretary,
+     * Executive Assistant, ...) as the built-in role it is based on plus custom_role_id, so every rule written for the
+     * built-in role applies to it unchanged.
+     *
+     * @return array{role_id: mixed, custom_role_id: int|null}
+     */
+    public static function roleColumns(mixed $choice): array
+    {
+        $role = RoleCatalog::find((int) $choice);
+        if (!$role?->isCustom()) {
+            return ['role_id' => $choice, 'custom_role_id' => null];
+        }
+
+        return ['role_id' => $role->base_role_id, 'custom_role_id' => (int) $role->role_id];
     }
 
     /**
@@ -55,7 +78,8 @@ class AccountGuard
         if (self::isAdmin($actor) || $roleId === null) {
             return;
         }
-        $role = Role::whereKey((int) $roleId)->value('role_name');
+        // A custom role counts as the built-in role it is based on
+        $role = RoleCatalog::find((int) $roleId)?->baseName();
         if (in_array($role, self::ADMIN_MANAGED_ROLES, true)) {
             throw ValidationException::withMessages(['role_id' => 'Only an Administrator can create HR or Administrator accounts, or give those roles.']);
         }
@@ -79,7 +103,8 @@ class AccountGuard
             return;
         }
         $changes = [];
-        if (array_key_exists('role_id', $data) && $data['role_id'] !== null && (int) $data['role_id'] !== (int) $target->role_id) {
+        // (role_id here is the form's choice, which is the custom role when the account has one)
+        if (array_key_exists('role_id', $data) && $data['role_id'] !== null && (int) $data['role_id'] !== (int) $target->role_choice) {
             $changes[] = 'role';
         }
         if (array_key_exists('department_id', $data) && $data['department_id'] !== null && (int) $data['department_id'] !== (int) $target->department_id) {

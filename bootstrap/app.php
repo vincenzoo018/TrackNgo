@@ -45,6 +45,8 @@ return Application::configure(basePath: dirname(__DIR__))
             'not-role' => DenyRole::class,
             // Deactivated / role-less accounts are signed out on their next request
             'active'   => \App\Http\Middleware\EnsureActiveAccount::class,
+            // A custom role opens only its ticked menu modules (Admin → Roles)
+            'module'   => \App\Http\Middleware\EnsureRoleModule::class,
         ]);
 
         // Local development: 127.0.0.1 → localhost, where the login captcha (Cloudflare Turnstile) can run

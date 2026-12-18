@@ -46,7 +46,8 @@ class AuditTrailService implements AuditTrailServiceInterface
             'document_id'  => $docId,
             'document_ref' => $docRef,
             'user_id'      => $actor?->id,
-            'user_role'    => $actor?->role?->role_name ?? 'Staff',
+            // A custom role is recorded by its own name ("Executive Assistant")
+            'user_role'    => $actor?->role_label ?? 'Staff',
             'department'   => $actor?->department?->department_name ?? null,
             'action'       => $action,
             'description'  => $description,
@@ -73,7 +74,7 @@ class AuditTrailService implements AuditTrailServiceInterface
             'document_id'  => null,
             'document_ref' => null,
             'user_id'      => $actor?->id,
-            'user_role'    => $actor?->role?->role_name ?? 'Admin',
+            'user_role'    => $actor?->role_label ?? 'Admin',
             'department'   => $actor?->department?->department_name ?? null,
             'action'       => $action,
             'description'  => $description,

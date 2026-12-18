@@ -126,7 +126,7 @@ export function SignatoriesPanel({
                                 </p>
                                 <p className="text-[12px] text-slate-500">
                                     {[
-                                        s.user?.role?.role_name,
+                                        s.user?.role_label || s.user?.role?.role_name,
                                         s.user?.department?.department_name,
                                     ]
                                         .filter(Boolean)

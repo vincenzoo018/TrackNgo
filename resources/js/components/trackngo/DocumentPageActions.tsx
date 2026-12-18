@@ -8,6 +8,7 @@ import { DocumentDetailView, actionButton } from '@/components/trackngo/Document
 import { ForwardModal } from '@/components/trackngo/ForwardModal';
 import { HolderStatusCard } from '@/components/trackngo/HolderStatusCard';
 import { PaperRouteActions } from '@/components/trackngo/PaperRouteActions';
+import { RerouteButton } from '@/components/trackngo/RerouteModal';
 import { ResubmitEditsModal } from '@/components/trackngo/ResubmitEditsModal';
 import { ReturnModal } from '@/components/trackngo/ReturnModal';
 import type { ReturnKind } from '@/components/trackngo/ReturnModal';
@@ -148,6 +149,14 @@ export function RouteActions({ page, isHolder }: { page: DocumentPage; isHolder:
         );
     }
 
+    // At the Mayor's step: the Mayor or an Executive Assistant (who signs by authority of the City Mayor) acts, and
+    // either may Reroute (add a signer, or pass the step on). An assistant cannot approve an ordinance / resolution.
+    const desk = info.desk ?? null;
+    // An assistant has nobody to pass an ordinance / resolution to while the Mayor still has it
+    const reroute = desk && !(desk.you_assist && desk.mayor_only && Number(doc.current_holder_id) === Number(desk.official_id))
+        ? <RerouteButton page={page} />
+        : null;
+
     if (AWAITING_ACCEPTANCE.includes(status)) {
         return (
             <>
@@ -157,12 +166,28 @@ export function RouteActions({ page, isHolder }: { page: DocumentPage; isHolder:
                 >
                     Receive / Accept Document
                 </button>
+                {reroute}
                 <ReturnButton page={page} />
             </>
         );
     }
 
-    const verb = info.holder_signs ? 'Sign & Approve' : 'Approve';
+    if (desk?.you_assist && desk.mayor_only) {
+        return (
+            <>
+                <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-center text-[13px] text-slate-600">
+                    The Mayor signs ordinances and resolutions personally.
+                </p>
+                <RerouteButton page={page} primary presetToMayor />
+                <ReturnButton page={page} />
+            </>
+        );
+    }
+
+    const forMayor = Boolean(desk?.you_assist);
+    const verb = forMayor
+        ? (info.holder_signs ? 'Sign for the Mayor' : 'Approve for the Mayor')
+        : info.holder_signs ? 'Sign & Approve' : 'Approve';
     const next: string | null = info.next_name ?? null;
     const destination = next ?? (info.ends_with === 'release' ? 'Receiving for release' : null);
     const label = destination ? `${verb} — send to ${destination}` : `${verb} & Complete`;
@@ -187,8 +212,12 @@ export function RouteActions({ page, isHolder }: { page: DocumentPage; isHolder:
                     page.requestRouteAction(
                         'route:approve',
                         verb,
-                        choosesFiles || !info.holder_signs ? then : `Your registered signature will be stamped on the document. ${then}`,
-                        info.holder_signs ? 'Sign & Approve' : 'Approve',
+                        choosesFiles || !info.holder_signs
+                            ? then
+                            : forMayor
+                                ? `Your registered signature will be stamped ${String(desk.authority).toLowerCase()}. ${then}`
+                                : `Your registered signature will be stamped on the document. ${then}`,
+                        info.holder_signs ? (forMayor ? 'Sign for the Mayor' : 'Sign & Approve') : 'Approve',
                         success,
                     );
                 }}
@@ -196,6 +225,7 @@ export function RouteActions({ page, isHolder }: { page: DocumentPage; isHolder:
             >
                 {label}
             </button>
+            {reroute}
             <ReturnButton page={page} />
         </>
     );
