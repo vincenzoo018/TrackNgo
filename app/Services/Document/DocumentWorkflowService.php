@@ -87,18 +87,27 @@ class DocumentWorkflowService
         } elseif ($type === 'role') {
             $role = is_numeric($id)
                 ? \App\Models\Role::find($id)
-                : \App\Models\Role::where('role_name', 'like', "%{$id}%")->first();
+                // A name means a built-in role (a custom role is chosen by its id)
+                : \App\Models\Role::whereNull('base_role_id')->where('role_name', 'like', "%{$id}%")->orderBy('role_id')->first();
 
             $targetRole = $role?->role_name ?? (string) $id;
-            
+
+            // Active accounts with that role: a custom role's own accounts; for a built-in role the official first (an
+            // Executive Assistant or a Secretary shares the base role but is not the Mayor or the Department Head)
+            $holders = fn () => User::where('is_active', true)
+                ->when($role?->isCustom(),
+                    fn ($q) => $q->where('custom_role_id', $role->role_id),
+                    fn ($q) => $q->where('role_id', $role?->role_id)->orderByRaw('CASE WHEN custom_role_id IS NULL THEN 0 ELSE 1 END'))
+                ->orderBy('id');
+
             // Check if document has an associated department with a user matching this role (e.g. Dept Head of specific office)
             $user = null;
             if ($document && ($document->destination_department_id || $document->department_id)) {
                 $deptId = $document->destination_department_id ?? $document->department_id;
-                $user = User::where('department_id', $deptId)->where('role_id', $role?->role_id)->first();
+                $user = $holders()->where('department_id', $deptId)->first();
             }
             if (!$user) {
-                $user = User::where('role_id', $role?->role_id)->first();
+                $user = $holders()->first();
             }
 
             if ($user) {
@@ -146,7 +155,9 @@ class DocumentWorkflowService
             ->get();
 
         foreach (['Department Head', 'HR', 'Mayor'] as $roleName) {
-            if ($head = $staff->first(fn (User $u) => $u->role?->role_name === $roleName)) {
+            // The head's own account before a custom role based on it (the office Secretary, the Executive Assistant)
+            $holders = $staff->filter(fn (User $u) => $u->role?->role_name === $roleName);
+            if ($head = $holders->first(fn (User $u) => !$u->hasCustomRole()) ?? $holders->first()) {
                 return $head;
             }
         }
@@ -1196,7 +1207,8 @@ class DocumentWorkflowService
         if (!$document->requiresMayoralAction()) {
             throw ValidationException::withMessages(['reasons' => 'Only ordinances and resolutions can be vetoed.']);
         }
-        if (!MayoralActionService::isMayor($actingFor ?? $actor)) {
+        // An Executive Assistant's standing authority does not cover a veto; a formal Acting Mayor designation does
+        if (!MayoralActionService::isMayor($actingFor ?? $actor) || $designation?->standingTitle !== null) {
             throw new \Illuminate\Auth\Access\AuthorizationException('Only the City Mayor, or the Acting Mayor while one is designated, can veto an ordinance or resolution.');
         }
         if ($document->isClosed()) {

@@ -772,7 +772,7 @@ export default function CreateDocumentModal({
                                         </p>
                                         <p className="truncate text-sm text-[var(--tng-slate-900)]">
                                             {user ? personName(user) : `User #${stop.user_id}`}{me ? ' (you, signs as you submit)' : ''}
-                                            {user?.role_name && <span className="text-[12px] text-[var(--tng-slate-500)]"> · {user.role_name}</span>}
+                                            {(user?.role_label || user?.role_name) && <span className="text-[12px] text-[var(--tng-slate-500)]"> · {user.role_label || user.role_name}</span>}
                                         </p>
                                     </div>
                                     {!me && !paperOnly && (
@@ -829,7 +829,7 @@ export default function CreateDocumentModal({
                         {routeOptions.filter(user => String(user.department_id) === routeOffice).map(user => (
                             <option key={user.id} value={user.id}>
                                 {personName(user)}{isMe(String(user.id)) ? ' (you, to sign as you submit)' : ''}
-                                {user.role_name ? ` — ${user.role_name}` : ''}
+                                {(user.role_label || user.role_name) ? ` — ${user.role_label || user.role_name}` : ''}
                                 {user.has_signature || paperOnly ? '' : ' (review only: no registered signature)'}
                             </option>
                         ))}
@@ -995,7 +995,7 @@ export default function CreateDocumentModal({
                         <span className="min-w-0 flex-1">
                             <span className="font-medium">{user ? personName(user) : `User #${stop.user_id}`}</span>
                             <span className="text-[12px] text-[var(--tng-slate-500)]">
-                                {user?.role_name ? ` · ${user.role_name}` : ''}{user?.department_name ? ` · ${user.department_name}` : ''}
+                                {(user?.role_label || user?.role_name) ? ` · ${user.role_label || user.role_name}` : ''}{user?.department_name ? ` · ${user.department_name}` : ''}
                             </span>
                         </span>
                         {!paperOnly && (

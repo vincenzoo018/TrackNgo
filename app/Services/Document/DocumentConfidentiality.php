@@ -7,9 +7,10 @@ use App\Models\User;
 
 /**
  * Who may open a document (its file, text, applicant, remarks):
- *  - every document: the people involved in it — its filer, the holder (and the holding office while unassigned),
- *    the owning office, the people / offices on its routing slips and route, its signatories, the official an OIC
- *    holds it for;
+ *  - every document: the people personally involved in it — its filer, the holder (and the holding office while
+ *    unassigned and open), the people on its routing slips and route, its
+ *    signatories, the official an OIC holds it for, the Mayor's desk at the Mayor's step. Being in the office that
+ *    owns or routed it is not enough;
  *  - normal documents also: the Receiving Clerk (registers and monitors external ones), the Admin and CART (monitoring);
  *  - confidential documents: the involved people only — never the Receiving Clerk;
  *  - internal documents: never the Receiving Clerk either (record only, see Document::isRecordOnlyFor).
@@ -85,41 +86,40 @@ class DocumentConfidentiality
                 return !$confidential && !$document->isRecordOnlyFor($user);
             }
 
-            return !$confidential || $this->isInvolved($document, $user, false);
+            return !$confidential || $this->isInvolved($document, $user);
         }
 
-        return $this->isInvolved($document, $user, !$confidential);
+        return $this->isInvolved($document, $user);
     }
 
     /**
-     * The person is part of the document's processing. Offices count too for normal documents (the owning office and
-     * offices on the slips); a confidential document is opened only by the people themselves and an office holding it
-     * without a named person.
+     * The person takes part in the document, the rule of Document::scopePersonallyInvolving (the lists): holds it or
+     * holds it for someone, is its addressee, sent / received / acted for one of its slips, is on its route or signs
+     * it; their office holds it (still open) without a named person; or it waits at the Mayor's step they share
+     * (MayorDesk). Belonging to the office that owns or routed it is not enough. (The filer is checked before.)
      */
-    private function isInvolved(Document $document, User $user, bool $officesCount): bool
+    private function isInvolved(Document $document, User $user): bool
     {
         $userId = (int) $user->id;
-        $deptId = (int) $user->department_id;
 
         if (in_array($userId, [(int) $document->current_holder_id, (int) $document->destination_user_id, (int) $document->held_for_user_id], true)) {
             return true;
         }
-        // An office holding the document without a named person may open what it has to act on
-        if ($deptId && !$document->current_holder_id && (int) $document->current_holder_department_id === $deptId) {
-            return true;
-        }
-        if ($officesCount && $deptId && in_array($deptId, [(int) $document->department_id, (int) $document->current_holder_department_id, (int) $document->destination_department_id], true)) {
+        // An office holding the open document without a named person may open what it has to act on (its staff who were
+        // there when it arrived; a newer account is not part of it)
+        if ($document->waitsInOfficeOf($user)) {
             return true;
         }
 
-        $slips = $document->relationLoaded('routingSlips') ? $document->routingSlips : $document->routingSlips()->get(['to_user_id', 'from_user_id', 'acting_for_user_id', 'target_department_id', 'from_department_id']);
-        $onSlips = $slips->contains(fn ($slip) => in_array($userId, [(int) $slip->to_user_id, (int) $slip->from_user_id, (int) $slip->acting_for_user_id], true)
-            || ($officesCount && $deptId && in_array($deptId, [(int) $slip->target_department_id, (int) $slip->from_department_id], true)));
+        $slips = $document->relationLoaded('routingSlips') ? $document->routingSlips : $document->routingSlips()->get(['to_user_id', 'from_user_id', 'acting_for_user_id', 'received_by']);
+        $onSlips = $slips->contains(fn ($slip) => in_array($userId, [(int) $slip->to_user_id, (int) $slip->from_user_id, (int) $slip->acting_for_user_id, (int) $slip->received_by], true));
 
         return $onSlips
             || $document->signatories()->where('user_id', $userId)->exists()
             // Everyone on a route chosen at filing (reviewers as well as signers)
-            || $document->routeStops()->where('user_id', $userId)->exists();
+            || $document->routeStops()->where('user_id', $userId)->exists()
+            // At the Mayor's step an Executive Assistant may sign for the Mayor, so opens what they would sign
+            || app(MayorDesk::class)->canAct($document, $user);
     }
 
     /**

@@ -131,7 +131,11 @@ class ArtaMonitor
 
         $actions = AuditTrail::whereIn('document_id', $documentIds)
             ->whereNotNull('user_id')
-            ->where(fn ($q) => $q->whereNull('user_role')->orWhereNotIn('user_role', self::NON_HANDLER_ROLES))
+            ->where(fn ($q) => $q->whereNull('user_role')->orWhereNotIn('user_role', array_merge(
+                self::NON_HANDLER_ROLES,
+                // custom roles of the Monitoring type (based on CART) only watch as well
+                \App\Support\RoleCatalog::customRoles()->filter(fn ($role) => $role->baseName() === 'CART')->pluck('role_name')->all(),
+            )))
             ->selectRaw('document_id, MAX(timestamp) as acted_at')
             ->groupBy('document_id')
             ->pluck('acted_at', 'document_id');

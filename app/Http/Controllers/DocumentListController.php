@@ -56,8 +56,14 @@ class DocumentListController extends Controller
     {
         $statuses = $role === 'department_head' ? ['completed', 'archived', Document::STATUS_VETOED] : ['approved', 'completed', 'archived', Document::STATUS_VETOED];
 
+        $viewer = request()->user();
         $documents = Document::with(DocumentListQuery::RELATIONS)
             ->whereIn(DB::raw('LOWER(status)'), $statuses)
+            // Only the finished documents the viewer took part in (the Admin and CART: all; the Receiving Clerk keeps
+            // the records of every external document, which Receiving files and releases)
+            ->when($viewer && !$viewer->hasFullAccess(), fn ($query) => $query->where(fn ($mine) => $mine
+                ->whereIn('documents.document_id', Document::query()->personallyInvolving($viewer)->select('documents.document_id'))
+                ->when($viewer->hasRole('Receiving Clerk'), fn ($clerk) => $clerk->orWhere('is_internal', false))))
             ->orderBy('completed_at', 'desc')
             ->orderBy('updated_at', 'desc')
             ->get();
@@ -73,7 +79,6 @@ class DocumentListController extends Controller
 
         // Download / Print a paper copy (PIN asked first) for those who may open the document; a confidential one
         // keeps its title hidden from everyone else
-        $viewer = request()->user();
         self::withoutContents($documents);
         foreach ($documents as $document) {
             $canOpen = $document->contentsVisibleTo($viewer);

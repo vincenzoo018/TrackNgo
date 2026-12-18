@@ -37,7 +37,8 @@ class DocumentPinService
 
     public static function roleIdRequiresPin(mixed $roleId): bool
     {
-        return $roleId !== null && $roleId !== '' && self::roleRequiresPin(Role::whereKey($roleId)->value('role_name'));
+        // A custom role follows the built-in role it is based on
+        return $roleId !== null && $roleId !== '' && self::roleRequiresPin(\App\Support\RoleCatalog::find((int) $roleId)?->baseName());
     }
 
     public function requiresPin(User $user): bool

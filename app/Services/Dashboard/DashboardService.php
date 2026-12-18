@@ -86,7 +86,8 @@ class DashboardService implements DashboardServiceInterface
     {
         $panels = [];
         $actingMayor = app(OicService::class)->coveredBy($user)->contains(fn ($d) => $d->role_covered === \App\Models\OicDesignation::ROLE_MAYOR);
-        if ($user->hasRole('Mayor') || $actingMayor) {
+        // The Mayor themself (an Executive Assistant passes ordinances to the Mayor), or a designated Acting Mayor
+        if ($user->isOfficial('Mayor') || $actingMayor) {
             $panels['pendingOrdinances'] = app(MayoralActionService::class)->pendingFor($user);
         }
 

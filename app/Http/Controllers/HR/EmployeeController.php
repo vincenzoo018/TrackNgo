@@ -87,6 +87,8 @@ class EmployeeController extends Controller
         unset($validated['document_pin']);
         $validated['password'] = Hash::make($validated['password']);
         $validated['is_active'] = 1;
+        // A custom role is saved as the built-in role it is based on + custom_role_id
+        $validated = array_merge($validated, AccountGuard::roleColumns($validated['role_id']));
 
         // The account and its PIN are saved together (nothing is saved if the PIN is refused)
         DB::transaction(function () use ($validated, $pin, $request) {
@@ -144,8 +146,9 @@ class EmployeeController extends Controller
         $departments = Department::orderBy('department_name', 'asc')->get();
         $roles = AccountGuard::assignableRoles($request->user());
         // HR's own record keeps showing its role (which they cannot change) in the list
-        if ($employee->role && !$roles->contains('role_id', $employee->role_id)) {
-            $roles->push($employee->role);
+        $current = \App\Support\RoleCatalog::find((int) $employee->role_choice);
+        if ($current && !$roles->contains('role_id', $current->role_id)) {
+            $roles->push($current);
         }
         $roles = $roles->sortBy('role_name')->values();
 
@@ -178,14 +181,14 @@ class EmployeeController extends Controller
         ] + DocumentPinService::staffRules(false), self::messages());
 
         // A role is checked only when it changes (HR's own record keeps its HR role)
-        if ((int) $validated['role_id'] !== (int) $employee->role_id) {
+        if ((int) $validated['role_id'] !== (int) $employee->role_choice) {
             $this->accounts->ensureRoleAssignable($request->user(), $validated['role_id']);
         }
         $this->accounts->ensureNotSelfEscalation($request->user(), $employee, $validated);
         // A changed mobile number or email was proven real with a code
         $this->verifications->ensureVerified($request->user(), $validated, $employee);
 
-        $data = $validated;
+        $data = array_merge($validated, AccountGuard::roleColumns($validated['role_id']));
         unset($data['document_pin']);
         if (!empty($validated['password'])) {
             $data['password'] = Hash::make($validated['password']);

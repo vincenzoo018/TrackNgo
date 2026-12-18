@@ -258,9 +258,8 @@ class PaperRoutingService
                 || ($document->heldFor && $this->receivesFor($document->heldFor, $user));
         }
 
-        // With an office, nobody in particular
-        return $document->current_holder_department_id
-            && (int) $document->current_holder_department_id === (int) $user->department_id;
+        // With an office, nobody in particular: its staff who were there when it arrived
+        return $document->waitsInOfficeOf($user);
     }
 
     private function receivesFor(User $official, User $user): bool

@@ -36,7 +36,13 @@ class NotificationController extends Controller
         $dbId = is_numeric($id) ? $id : str_replace(['receipt-', 'deadline-'], '', $id);
 
         if (is_numeric($dbId)) {
-            SystemNotification::where('id', $dbId)->update(['is_read' => true]);
+            $user = $request->user();
+            $query = SystemNotification::where('id', $dbId);
+            // Someone else's notice stays unread for them (CART's alerts are shared by every CART account)
+            if ($user && !$user->hasRole('CART')) {
+                \App\Services\NotificationService::whereAddressedTo($query, $user);
+            }
+            $query->update(['is_read' => true]);
         }
 
         return response()->json(['success' => true]);
@@ -51,12 +57,8 @@ class NotificationController extends Controller
         if ($user && $user->hasRole('CART')) {
             \App\Services\Cart\CartAlerts::markAllRead();
         } elseif ($user) {
-            SystemNotification::where('is_read', false)
-                ->where(function ($q) use ($user) {
-                    $q->where('user_id', $user->id)
-                      ->orWhere('target_department_id', $user->department_id)
-                      ->orWhereNull('target_department_id');
-                })
+            // Only the notices meant for this user (the bell's own rule), never other people's
+            \App\Services\NotificationService::whereAddressedTo(SystemNotification::where('is_read', false), $user)
                 ->update(['is_read' => true]);
         }
 

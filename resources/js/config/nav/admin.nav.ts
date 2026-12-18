@@ -12,6 +12,7 @@ import {
     Building2,
     FileCode2,
     Settings2,
+    ShieldCheck,
 } from 'lucide-react';
 import type { NavItem } from '@/types';
 
@@ -28,6 +29,8 @@ export const adminNav: NavItem[] = [
     // One Reports page ("Compliance Reports" opened the very same page and was removed from the menu)
     { title: 'Reports', href: '/admin/reports', icon: BarChart3 },
     { title: 'User Accounts', href: '/admin/users', icon: Users },
+    // Custom roles (Secretary, Executive Assistant, ...) and the menu modules each may open
+    { title: 'Roles', href: '/admin/roles', icon: ShieldCheck },
     // Offices: created and managed by the Admin only (HR assigns employees to them)
     { title: 'Departments', href: '/admin/departments', icon: Building2 },
     { title: 'Document Templates', href: '/admin/templates', icon: FileCode2 },

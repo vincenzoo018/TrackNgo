@@ -1,3 +1,4 @@
+import { RoleOptions } from '@/components/trackngo/RoleOptions';
 import React, { useState, useRef, useEffect } from 'react';
 import { useForm } from '@inertiajs/react';
 import {
@@ -34,7 +35,7 @@ type Props = {
     isOpen: boolean;
     onClose: () => void;
     departments: Array<{ department_id: number; department_name: string; code?: string }>;
-    roles: Array<{ role_id: number; role_name: string }>;
+    roles: Array<{ role_id: number; role_name: string; base_role_id?: number | null; base_role_name?: string | null }>;
     /** Whether the mobile number needs its SMS code (System Configuration switch; the email always does) */
     newAccountSmsCode?: boolean;
 };
@@ -430,11 +431,7 @@ export default function AddEmployeeModal({ isOpen, onClose, departments = [], ro
                                 className={fieldClass(fieldErrors.role_id)}
                             >
                                 <option value="">Select Role...</option>
-                                {roles.map((role) => (
-                                    <option key={role.role_id} value={role.role_id}>
-                                        {role.role_name}
-                                    </option>
-                                ))}
+                                <RoleOptions roles={roles} />
                             </select>
                         </ModalField>
                     </div>

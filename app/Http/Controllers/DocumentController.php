@@ -59,9 +59,13 @@ class DocumentController extends Controller
         ])->findOrFail($id);
         $canView = $document->contentsVisibleTo($user);
         if ($document->route_based) {
-            // Steps for the progress bar and where approving sends it next
-            $document->setAttribute('route_info', app(\App\Services\Document\DocumentRoute::class)->present($document));
+            // Steps for the progress bar and where approving sends it next; at the Mayor's step, what the Mayor or the
+            // Executive Assistant viewing it may do (sign for the Mayor, Reroute)
+            $document->setAttribute('route_info', app(\App\Services\Document\DocumentRoute::class)->present($document)
+                + ['desk' => app(\App\Services\Document\MayorDesk::class)->presentFor($document, $user)]);
         }
+        // Unassigned in an office: whether it waits for this viewer (its staff who were there when it arrived)
+        $document->setAttribute('viewer_in_office_queue', $document->waitsInOfficeOf($user));
         // Paper-only: what the bundle holds, whether it is on the holder's desk, and whether this viewer may scan it in
         $document->setAttribute('paper_routing', app(\App\Services\Document\PaperRoutingService::class)->present($document, $user));
         // Every return goes back to the uploader; the Return dialog names them
@@ -197,7 +201,8 @@ class DocumentController extends Controller
         return DB::table('document_comments')
             ->where('document_id', $documentId)
             ->join('users', 'document_comments.user_id', '=', 'users.id')
-            ->leftJoin('roles', 'users.role_id', '=', 'roles.role_id')
+            // The role shown is the custom role when the account has one ("Executive Assistant", not "Mayor")
+            ->leftJoin('roles', DB::raw('COALESCE(users.custom_role_id, users.role_id)'), '=', 'roles.role_id')
             // Who marked an anchored comment Fixed
             ->leftJoin('users as fixers', 'document_comments.fixed_by', '=', 'fixers.id')
             ->select(
@@ -272,6 +277,30 @@ class DocumentController extends Controller
         }
 
         return redirect()->back()->with('success', 'Document approved and sent on its route.');
+    }
+
+    /**
+     * Reroute at the Mayor's step (the Mayor or an Executive Assistant): sign now and add a signer the route did not
+     * include, or pass the step to someone else without signing (MayorRerouteService)
+     */
+    public function reroute(Request $request, $id)
+    {
+        $data = $request->validate([
+            'mode'                => 'required|in:add,pass',
+            'user_id'             => 'required|integer|exists:users,id',
+            'signs'               => 'required|boolean',
+            'remarks'             => 'nullable|string|max:500',
+            'stamp_attachments'   => 'nullable|array|max:20',
+            'stamp_attachments.*' => 'integer|min:1',
+        ], [
+            'user_id.required' => 'Choose the person.',
+        ]);
+        $actor = $request->user();
+        $document = \App\Models\Document::findOrFail((int) $id);
+        $document = app(\App\Services\Document\MayorRerouteService::class)->reroute($document, $actor, $data, $request->ip());
+        $document->loadMissing('currentHolder');
+
+        return redirect()->back()->with('success', 'Rerouted. It is now with ' . ($document->currentHolder?->name ?? 'the next person') . '.');
     }
 
     public function review(Request $request, $id)
@@ -722,7 +751,10 @@ class DocumentController extends Controller
                 'current_step_index'           => $document->current_step_index,
                 'total_steps'                  => $document->total_steps,
                 'route_based'                  => (bool) $document->route_based,
-                'route_info'                   => $document->route_based ? app(\App\Services\Document\DocumentRoute::class)->present($document) : null,
+                'route_info'                   => $document->route_based
+                    ? app(\App\Services\Document\DocumentRoute::class)->present($document)
+                        + ['desk' => app(\App\Services\Document\MayorDesk::class)->presentFor($document, $request->user())]
+                    : null,
                 'is_internal'                  => (bool) $document->is_internal,
                 'is_escalated'                 => (bool) $document->is_escalated,
                 'return_reason'                => $canView ? $document->return_reason : null,

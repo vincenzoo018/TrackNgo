@@ -341,6 +341,92 @@ class AccountAndAccessTest extends TestCase
         $this->assertSame('Building Permit', $insider['title']);
     }
 
+    public function test_a_new_account_sees_no_documents_until_it_takes_part_in_one(): void
+    {
+        // The Engineering office is busy: an external permit routed to its head, an internal memo routed through it
+        $permit = $this->fileDocument();
+        $this->actingAs($this->health)->post('/documents', [
+            'title' => 'Drainage Memo', 'type_id' => DocumentType::first()->type_id, 'department_id' => $this->health->department_id,
+            'file' => UploadedFile::fake()->create('memo.pdf', 20, 'application/pdf'), 'classification' => 'normal',
+            'route' => [['user_id' => $this->engineer->id, 'signs' => false]],
+        ])->assertSessionHasNoErrors();
+        $memo = Document::latest('document_id')->firstOrFail();
+        $this->actingAs($this->engineer)->post("/documents/{$memo->document_id}/accept");
+        $this->post("/documents/{$memo->document_id}/approve-next")->assertSessionHasNoErrors();
+        $this->assertSame('completed', $memo->refresh()->status);
+
+        // A new account in that office has taken part in nothing: nothing is listed anywhere
+        $newcomer = $this->makeUser('Nina', 'Department Head', $this->engineering);
+        $page = fn (string $url) => $this->actingAs($newcomer)->get($url)->assertOk()->viewData('page')['props'];
+        $this->assertSame([], collect($page('/department-head/documents')['dbDocuments'])->pluck('document_id')->all());
+        $this->assertSame([], collect($page('/department-head/archived')['dbDocuments'])->pluck('document_id')->all());
+        $this->assertCount(0, $page('/department-head/routing-slips')['routingSlips']);
+        $this->assertSame([], collect($page('/department-head/audit-trail')['actionLogs'])->pluck('document_id')->filter()->all());
+        $this->assertSame([], collect($this->actingAs($newcomer)->getJson('/api/notifications')->json('items'))->pluck('document_id')->filter()->all());
+        // Marking all read leaves other people's notices alone
+        $theirs = \App\Models\SystemNotification::where('user_id', $this->engineer->id)->where('document_id', $permit->document_id)->firstOrFail();
+        $this->actingAs($newcomer)->postJson('/api/notifications/mark-all-read')->assertOk();
+        $this->actingAs($newcomer)->postJson("/api/notifications/receipt-{$theirs->id}/read")->assertOk();
+        $this->assertFalse((bool) $theirs->refresh()->is_read);
+        // Opening one by its address shows the record only
+        $this->assertSame('Restricted Document', $page("/department-head/documents/{$permit->document_id}")['dbDocument']['title']);
+        $this->assertFalse($permit->contentsVisibleTo($newcomer));
+
+        // The people who took part still see theirs
+        $this->assertContains($permit->document_id, collect($this->actingAs($this->engineer)->get('/department-head/documents')->viewData('page')['props']['dbDocuments'])->pluck('document_id'));
+        $this->assertContains($memo->document_id, collect($this->actingAs($this->health)->get('/department-head/archived')->viewData('page')['props']['dbDocuments'])->pluck('document_id'));
+
+        // Once a document is routed to the newcomer, it is theirs to see
+        $this->actingAs($this->health)->post('/documents', [
+            'title' => 'Road Closure Request', 'type_id' => DocumentType::first()->type_id, 'department_id' => $this->health->department_id,
+            'file' => UploadedFile::fake()->create('road.pdf', 20, 'application/pdf'), 'classification' => 'normal',
+            'route' => [['user_id' => $newcomer->id, 'signs' => false]],
+        ])->assertSessionHasNoErrors();
+        $road = Document::latest('document_id')->firstOrFail();
+        $this->assertSame([$road->document_id], collect($page('/department-head/documents')['dbDocuments'])->pluck('document_id')->all());
+        $this->assertContains($road->document_id, collect($this->actingAs($newcomer)->getJson('/api/notifications')->json('items'))->pluck('document_id'));
+    }
+
+    public function test_an_office_queue_reaches_the_staff_who_were_there_when_it_arrived_not_newer_accounts(): void
+    {
+        // A document sent to the Engineering office as a whole three days ago, nobody in particular has it yet
+        $this->engineer->forceFill(['created_at' => now()->subDays(30)])->saveQuietly();
+        $sentAt = now()->subDays(3);
+        $doc = $this->fileDocument();
+        $doc->forceFill(['current_holder_id' => null, 'current_holder_department_id' => $this->engineering->department_id, 'status' => 'submitted', 'created_at' => $sentAt])->saveQuietly();
+        DB::table('routing_slips')->where('document_id', $doc->document_id)->update(['created_at' => $sentAt]);
+        DB::table('routing_slips')->insert(['document_id' => $doc->document_id, 'tracking_number' => $doc->tracking_number, 'from_user_id' => $this->clerk->id, 'sender_name' => 'Records Clerk',
+            'target_department_id' => $this->engineering->department_id, 'action' => 'endorse', 'status' => 'pending', 'date_received' => $sentAt, 'created_at' => $sentAt, 'updated_at' => $sentAt]);
+        $notice = \App\Models\SystemNotification::create(['document_id' => $doc->document_id, 'target_department_id' => $this->engineering->department_id, 'type' => 'receipt',
+            'title' => 'New Document Received', 'message' => 'For the Engineering office', 'is_read' => false]);
+        $notice->forceFill(['created_at' => $sentAt])->saveQuietly();
+        $listed = fn (User $user) => collect($this->actingAs($user)->get('/department-head/documents')->viewData('page')['props']['dbDocuments'])->pluck('document_id');
+        $bell = fn (User $user) => collect($this->actingAs($user)->getJson('/api/notifications')->json('items'))->pluck('document_id');
+
+        // The office's head was there when it arrived: it is in their queue, they may open and take it
+        $this->assertContains($doc->document_id, $listed($this->engineer));
+        $this->assertContains($doc->document_id, $bell($this->engineer));
+        $this->assertTrue($doc->refresh()->isHeldBy($this->engineer));
+        $this->assertTrue($doc->contentsVisibleTo($this->engineer));
+
+        // An account made in that office today is not part of it
+        $newcomer = $this->makeUser('Nina', 'Department Head', $this->engineering);
+        $this->assertNotContains($doc->document_id, $listed($newcomer));
+        $this->assertNotContains($doc->document_id, $bell($newcomer));
+        $this->assertFalse($doc->isHeldBy($newcomer));
+        $this->assertFalse($doc->contentsVisibleTo($newcomer));
+        $this->assertFalse($this->actingAs($newcomer)->get("/department-head/documents/{$doc->document_id}")->viewData('page')['props']['dbDocument']['viewer_in_office_queue']);
+        $this->actingAs($newcomer)->post("/documents/{$doc->document_id}/accept");
+        $this->assertNull($doc->refresh()->current_holder_id);
+
+        // Sent to the office again after the newcomer joined: now it reaches them too
+        $this->travel(1)->minutes();
+        DB::table('routing_slips')->insert(['document_id' => $doc->document_id, 'tracking_number' => $doc->tracking_number, 'from_user_id' => $this->clerk->id, 'sender_name' => 'Records Clerk',
+            'target_department_id' => $this->engineering->department_id, 'action' => 'endorse', 'status' => 'pending', 'date_received' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        $this->assertContains($doc->document_id, $listed($newcomer));
+        $this->assertTrue($doc->refresh()->isHeldBy($newcomer));
+    }
+
     public function test_the_browser_cannot_write_its_own_audit_trail_entries(): void
     {
         $doc = $this->fileDocument();

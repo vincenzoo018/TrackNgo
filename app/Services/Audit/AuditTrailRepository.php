@@ -3,6 +3,7 @@
 namespace App\Services\Audit;
 
 use App\Models\AuditTrail;
+use App\Models\Document;
 use App\Models\User;
 use Illuminate\Support\Collection;
 
@@ -35,18 +36,8 @@ class AuditTrailRepository
             $query->where(function ($q) use ($user) {
                 // User's own workflow actions
                 $q->where('user_id', $user->id)
-                    // OR related document events
-                    ->orWhereHas('document', function ($docQuery) use ($user) {
-                        $docQuery->where('submitted_by', $user->id);
-                        if ($user->department_id) {
-                            $docQuery->orWhere('department_id', $user->department_id)
-                                     ->orWhere('current_holder_department_id', $user->department_id)
-                                     ->orWhereHas('routingSlips', function ($rQuery) use ($user) {
-                                         $rQuery->where('target_department_id', $user->department_id)
-                                                ->orWhere('from_department_id', $user->department_id);
-                                     });
-                        }
-                    });
+                    // OR events of documents they personally take part in (not merely their office's)
+                    ->orWhereIn('document_id', Document::query()->personallyInvolving($user)->select('documents.document_id'));
             });
         }
 

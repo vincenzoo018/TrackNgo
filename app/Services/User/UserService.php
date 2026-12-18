@@ -60,6 +60,8 @@ class UserService implements UserServiceInterface
         $this->verifications->ensureVerified($actor, $data);
         $pin = $data['document_pin'] ?? null;
         unset($data['document_pin']);
+        // A custom role is saved as the built-in role it is based on + custom_role_id
+        $data = array_merge($data, AccountGuard::roleColumns($data['role_id'] ?? null));
         $data['password'] = Hash::make($data['password']);
         $data['is_active'] = isset($data['is_active']) ? (bool) $data['is_active'] : true;
 
@@ -72,12 +74,11 @@ class UserService implements UserServiceInterface
 
             return $user;
         });
-        $role = Role::find($user->role_id);
         $actorRole = strtolower($actor->role->role_name ?? '') === 'hr' ? 'HR' : 'Admin';
 
         $this->auditTrailService->logUserAction(
             action: 'Create User',
-            description: "{$actorRole} created account for {$user->name} with role " . ($role->role_name ?? 'Unknown'),
+            description: "{$actorRole} created account for {$user->name} with role " . ($user->role_label ?? 'Unknown'),
             actor: $actor,
             ipAddress: $ipAddress
         );
@@ -111,7 +112,7 @@ class UserService implements UserServiceInterface
 
         // HR can update employee info & department, but only Admin can modify roles directly via update
         if ($authRole === 'admin' && isset($data['role_id'])) {
-            $updateData['role_id'] = $data['role_id'];
+            $updateData += AccountGuard::roleColumns($data['role_id']);
         }
 
         if (!empty($data['password'])) {
@@ -149,7 +150,7 @@ class UserService implements UserServiceInterface
             $this->accounts->ensureRoleAssignable($actor, $data['role_id'] ?? null);
         }
 
-        $oldRole = $user->role->role_name ?? 'None';
+        $oldRole = $user->role_label ?? 'None';
         $oldDept = $user->department->department_name ?? 'None';
 
         if ($authRole === 'hr') {
@@ -173,7 +174,7 @@ class UserService implements UserServiceInterface
 
         // Admin has full role & department override access
         $newRole = Role::find($data['role_id']);
-        $updateData = ['role_id' => $data['role_id']];
+        $updateData = AccountGuard::roleColumns($data['role_id']);
         if (isset($data['department_id'])) {
             $updateData['department_id'] = $data['department_id'];
         }

@@ -36,6 +36,16 @@ class DatabaseSeeder extends Seeder
             );
         }
 
+        // Custom roles (Admin → Roles): built on a built-in role, limited to the modules ticked for them
+        $allModules = ['documents', 'routing-slips', 'qr', 'audit-trail', 'reports', 'archived'];
+        foreach ([['Executive Assistant', 'Mayor'], ['Secretary', 'Department Head']] as [$name, $base]) {
+            Role::firstOrCreate(['role_name' => $name], [
+                'position'     => $name,
+                'base_role_id' => Role::whereNull('base_role_id')->where('role_name', $base)->value('role_id'),
+                'modules'      => $allModules,
+            ]);
+        }
+
         // ── Create Document Types ────────────────────────────────
         $docTypes = [
             ['type_name' => 'Executive Order',   'description' => 'Directives from the Mayor',    'arta_processing_days' => 3],
@@ -150,7 +160,8 @@ class DatabaseSeeder extends Seeder
                 'department_id' => $ocmDept->department_id ?? null,
             ],
             [
-                'name'          => 'Hon. Michelle N. Rabat',
+                'name'          => 'Hon. Joel Mayo Z. Almario',
+                'parts'         => ['first_name' => 'Hon. Joel Mayo', 'middle_name' => 'Z.', 'last_name' => 'Almario'],
                 'email'         => 'mayor@mati.com',
                 'password'      => 'password123',
                 'role'          => 'Mayor',
@@ -200,7 +211,7 @@ class DatabaseSeeder extends Seeder
             User::firstOrCreate(
                 ['email' => $userData['email']],
                 [
-                    ...$this->splitName($userData['name']),
+                    ...($userData['parts'] ?? $this->splitName($userData['name'])),
                     'email'         => $userData['email'],
                     'password'      => Hash::make($userData['password']),
                     'role_id'       => $role->role_id,
@@ -208,6 +219,19 @@ class DatabaseSeeder extends Seeder
                 ]
             );
         }
+
+        // The Mayor's Executive Assistant: a Mayor-type custom role (signs at the Mayor's step by authority of the Mayor)
+        User::firstOrCreate(
+            ['email' => 'ea@mati.com'],
+            [
+                'first_name'     => 'Jim Cary',
+                'last_name'      => 'Prudente',
+                'password'       => Hash::make('password123'),
+                'role_id'        => Role::whereNull('base_role_id')->where('role_name', 'Mayor')->value('role_id'),
+                'custom_role_id' => Role::where('role_name', 'Executive Assistant')->value('role_id'),
+                'department_id'  => $ocmDept->department_id ?? null,
+            ]
+        );
 
         $deptHeadRole = Role::where('role_name', 'Department Head')->first();
         foreach ($additionalDeptHeads as $dhData) {

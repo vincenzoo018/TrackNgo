@@ -48,7 +48,7 @@ class NotificationService
 
         $senderName = $sender?->name ?? 'System';
 
-        return SystemNotification::create([
+        $fields = [
             'document_id'            => $doc->document_id,
             'user_id'                => $userId,
             'target_role'            => $role,
@@ -61,7 +61,67 @@ class NotificationService
             'originating_department' => $originatingDept,
             'action_url'             => $actionUrl,
             'is_read'                => false,
-        ]);
+        ];
+        $notification = SystemNotification::create($fields);
+
+        self::copyToMayorDesk($doc, $userId, $fields);
+
+        return $notification;
+    }
+
+    /**
+     * A document reaching the Mayor's step is shared with the Executive Assistants (MayorDesk): each gets their own
+     * copy of the Mayor's notice, so reading it on one account leaves it unread on the others.
+     */
+    private static function copyToMayorDesk(Document $document, ?int $userId, array $fields): void
+    {
+        if (!$userId) {
+            return;
+        }
+        $desk = app(\App\Services\Document\MayorDesk::class);
+        $official = $desk->officialFor($document->fresh() ?? $document);
+        if (!$official || (int) $official->id !== (int) $userId) {
+            return;
+        }
+
+        foreach ($desk->members()['assistants'] as $assistantId) {
+            if ($assistantId === (int) $document->current_holder_id) {
+                continue;
+            }
+            SystemNotification::create(['user_id' => $assistantId, 'target_department_id' => $fields['target_department_id']] + $fields);
+        }
+    }
+
+    /**
+     * Notices meant for $user: their own; or one sent to their office (or to their role in their office) without a
+     * named person, while its document is still open and nobody in particular holds it yet. The Receiving queue reaches
+     * every clerk while the document is open. Never another person's notice, so a new account does not inherit old
+     * ones. Also used by NotificationController::markAllAsRead / markAsRead.
+     */
+    public static function whereAddressedTo(\Illuminate\Database\Eloquent\Builder $query, User $user): \Illuminate\Database\Eloquent\Builder
+    {
+        $role = strtolower((string) $user->role?->role_name);
+        $deptId = $user->department_id;
+        $closed = Document::CLOSED_STATUSES;
+        // The document is still waiting for someone in the office (or, for the Receiving queue, still open); a notice
+        // from before the account existed was never addressed to it, so a new account starts with an empty bell
+        $stillPooled = fn ($notice, bool $anyHolder = false) => $notice
+            ->when($user->created_at, fn ($since) => $since->where($since->qualifyColumn('created_at'), '>=', $user->created_at))
+            ->where(fn ($d) => $d->whereNull('document_id')
+            ->orWhereHas('document', fn ($doc) => $doc->whereRaw('LOWER(status) NOT IN (' . implode(', ', array_fill(0, count($closed), '?')) . ')', $closed)
+                ->when(!$anyHolder, fn ($unassigned) => $unassigned->whereNull('current_holder_id'))));
+
+        return $query->where(function ($q) use ($user, $role, $deptId, $stillPooled) {
+            $q->where('user_id', $user->id);
+            if ($deptId) {
+                $q->orWhere(fn ($office) => $stillPooled($office->whereNull('user_id')->whereNull('target_role')->where('target_department_id', $deptId)));
+            }
+            if ($role === 'receiving clerk') {
+                $q->orWhere(fn ($queue) => $stillPooled($queue->whereNull('user_id')->whereRaw('LOWER(target_role) = ?', [$role]), true));
+            } elseif ($role !== '' && $deptId) {
+                $q->orWhere(fn ($sub) => $stillPooled($sub->whereNull('user_id')->whereRaw('LOWER(target_role) = ?', [$role])->where('target_department_id', $deptId)));
+            }
+        });
     }
 
     /**
@@ -153,23 +213,9 @@ class NotificationService
             ->orderBy('created_at', 'desc')
             ->limit(25);
 
-        if (!in_array($userRole, ['admin', 'cart'])) {
-            $receiptQuery->where(function ($q) use ($user, $userRole) {
-                $q->where('user_id', $user->id)
-                  ->orWhere(function ($sub) use ($user) {
-                      $sub->whereNull('user_id');
-                      if ($user->department_id) {
-                          $sub->where('target_department_id', $user->department_id);
-                      }
-                  })
-                  ->orWhere(function ($sub) use ($user) {
-                      $sub->whereNull('user_id');
-                      if ($user->role?->role_name) {
-                          $sub->whereRaw('LOWER(target_role) = ?', [strtolower($user->role->role_name)]);
-                      }
-                  });
-            });
-        }
+        // Everyone's bell (the Admin's too) lists only the notices addressed to them: reading one never marks it read
+        // for its real recipient. (CART's bell is its alerts, above.)
+        $receiptQuery->where(fn ($q) => self::whereAddressedTo($q, $user));
 
         $receiptNotifications = $receiptQuery->get();
         $unreadNotices = $receiptNotifications->where('is_read', false);

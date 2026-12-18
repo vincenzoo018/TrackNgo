@@ -70,23 +70,30 @@ class OicService
         ];
     }
 
-    /** The official $actor is acting for on this document (they hold it as OIC), if any */
+    /**
+     * The official $actor is acting for on this document, if any: they hold it as OIC, or as an Executive Assistant
+     * holding it for the Mayor (MayorDesk)
+     */
     public function actingFor(Document $document, User $actor): ?User
+    {
+        return $this->designationFor($document, $actor)?->official;
+    }
+
+    /**
+     * The designation under which $actor acts on this document: their OIC designation, or an Executive Assistant's
+     * standing authority for the Mayor (MayorDesk::authorityFor, not saved)
+     */
+    public function designationFor(Document $document, User $actor): ?OicDesignation
     {
         if (!$document->held_for_user_id || (int) $document->current_holder_id !== (int) $actor->id) {
             return null;
         }
         $designation = $this->activeFor($document->held_for_user_id);
+        if ($designation && (int) $designation->designated_user_id === (int) $actor->id) {
+            return $designation;
+        }
 
-        return $designation && (int) $designation->designated_user_id === (int) $actor->id ? $designation->official : null;
-    }
-
-    /** The designation under which $actor acts on this document, if they hold it as OIC */
-    public function designationFor(Document $document, User $actor): ?OicDesignation
-    {
-        $official = $this->actingFor($document, $actor);
-
-        return $official ? $this->activeFor($official) : null;
+        return app(\App\Services\Document\MayorDesk::class)->authorityFor($document, $actor);
     }
 
     /**
@@ -129,7 +136,8 @@ class OicService
         $officer = User::with(['role', 'department'])->findOrFail($data['designated_user_id']);
         $role = $official->role?->role_name;
 
-        if (!in_array($role, self::COVERABLE_ROLES, true)) {
+        // The official themself, not a custom role sharing that role (an Executive Assistant is not the Mayor)
+        if (!in_array($role, self::COVERABLE_ROLES, true) || !$official->isOfficial($role)) {
             throw ValidationException::withMessages(['designating_user_id' => 'Only the Mayor or a Department Head can be covered by an Officer-in-Charge.']);
         }
         if ((int) $official->id === (int) $officer->id) {
@@ -231,6 +239,11 @@ class OicService
             ->each(function (Document $document) use (&$stats) {
                 $designation = $this->activeFor($document->held_for_user_id);
                 if ($designation && (int) $designation->designated_user_id === (int) $document->current_holder_id) {
+                    return;
+                }
+                // An Executive Assistant holding it for the Mayor keeps it, unless an Acting Mayor is designated
+                if (!$designation && $document->currentHolder
+                    && app(\App\Services\Document\MayorDesk::class)->authorityFor($document, $document->currentHolder)) {
                     return;
                 }
                 $this->move($document, $document->heldFor, null, 'returned to', $designation);

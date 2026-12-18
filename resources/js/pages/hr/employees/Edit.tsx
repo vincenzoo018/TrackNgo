@@ -38,7 +38,8 @@ export default function Edit({ dbEmployee, dbDepartments, dbRoles, currentSignat
         last_name: dbEmployee.last_name || '',
         email: dbEmployee.email || '',
         department_id: dbEmployee.department_id || '',
-        role_id: dbEmployee.role_id || '',
+        // A custom role is shown and sent as itself (the server saves its built-in role)
+        role_id: dbEmployee.role_choice || dbEmployee.role_id || '',
         mobile_number: dbEmployee.mobile_number || '',
         password: '',
         // Filled only to reset a forgotten document PIN

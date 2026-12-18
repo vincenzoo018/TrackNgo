@@ -166,6 +166,8 @@ class DocumentService implements DocumentServiceInterface
                 $targetUser = User::where('department_id', $currentHolderDeptId)
                     ->where('is_active', true)
                     ->whereHas('role', fn($q) => $q->where('role_name', 'Department Head'))
+                    // The Department Head's own account before the office Secretary's
+                    ->orderByRaw('CASE WHEN custom_role_id IS NULL THEN 0 ELSE 1 END')
                     ->first();
                 $currentHolderId = $targetUser?->id;
             } else {
@@ -322,6 +324,36 @@ class DocumentService implements DocumentServiceInterface
     ): Document {
         $document = Document::findOrFail($documentId);
 
+        // At the Mayor's step the Mayor or an Executive Assistant acts: whoever does takes the document first (an
+        // assistant holds it for the Mayor, like an Officer-in-Charge); some acts stay with the Mayor personally
+        $desk = app(MayorDesk::class);
+        $beforeClaim = null;
+        $claimedFor = null;
+        if (in_array($action, self::HOLDER_ONLY_ACTIONS, true) && $desk->canAct($document, $actor)) {
+            $desk->ensureAssistantMay($document, $actor, $action);
+            $beforeClaim = $document->only(['current_holder_id', 'current_holder_department_id', 'held_for_user_id']);
+            $desk->claim($document, $actor);
+            $claimedFor = $document->held_for_user_id;
+        }
+
+        try {
+            return $this->runWorkflowAction($document, $action, $params, $actor, $ipAddress);
+        } catch (\Throwable $e) {
+            // The action did not happen: the document goes back to whoever had it before the claim (unless it has
+            // moved on already)
+            if ($beforeClaim !== null) {
+                Document::whereKey($document->document_id)
+                    ->where('current_holder_id', $actor->id)
+                    ->where(fn ($q) => $claimedFor ? $q->where('held_for_user_id', $claimedFor) : $q->whereNull('held_for_user_id'))
+                    ->update($beforeClaim);
+            }
+            throw $e;
+        }
+    }
+
+    /** The action itself, once the document is in the actor's hands (executeWorkflowAction) */
+    private function runWorkflowAction(Document $document, string $action, array $params, User $actor, ?string $ipAddress): Document
+    {
         if (in_array($action, self::HOLDER_ONLY_ACTIONS, true)) {
             $this->ensureActorHoldsDocument($document, $actor);
         }

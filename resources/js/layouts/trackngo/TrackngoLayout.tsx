@@ -84,8 +84,17 @@ export default function TrackngoLayout({ children, breadcrumbs, role }: Trackngo
     const userName = props.auth?.user?.name ?? mockNames[userRole] ?? 'User';
     
     // Never fall back to another role's menu: its links lead to pages this account is sent away from
-    const navItems = NAV_MAP[userRole] ?? NAV_MAP[props.auth?.user?.role] ?? receivingNav;
-    const roleLabel = ROLE_LABELS[userRole] ?? 'User';
+    const roleNav = NAV_MAP[userRole] ?? NAV_MAP[props.auth?.user?.role] ?? receivingNav;
+    // A custom role (Admin → Roles) shows only its ticked modules; the Dashboard always stays
+    const allowedModules: string[] | null = (props.auth?.user as any)?.modules ?? null;
+    const navItems = allowedModules === null
+        ? roleNav
+        : roleNav.filter((item) => {
+            const module = String(item.href).split('/')[2];
+
+            return !module || allowedModules.includes(module);
+        });
+    const roleLabel = (props.auth?.user as any)?.role_label || ROLE_LABELS[userRole] || 'User';
 
     const [sidebarOpen, setSidebarOpen] = useState(true);
     const [mobileOpen, setMobileOpen] = useState(false);

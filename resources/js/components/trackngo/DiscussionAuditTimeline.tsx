@@ -269,7 +269,7 @@ export function DiscussionAuditTimeline({
             quoted_text: quoted,
             created_at: now.toISOString(),
             user_name: authUser?.name || 'You',
-            user_role: authUser?.role?.role_name || 'User',
+            user_role: authUser?.role_label || authUser?.role?.role_name || 'User',
         };
 
         const optimisticAudit: any = {
@@ -281,7 +281,7 @@ export function DiscussionAuditTimeline({
             document_ref: doc?.reference_number,
             timestamp: now.toISOString(),
             user_name: authUser?.name || 'You',
-            user_role: authUser?.role?.role_name || 'User',
+            user_role: authUser?.role_label || authUser?.role?.role_name || 'User',
         };
 
         setLocalComments(prev => [...prev, optimisticComment]);

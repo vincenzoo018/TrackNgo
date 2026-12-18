@@ -29,8 +29,10 @@ class DocumentCompliancePresenter
         $timing = $this->clock->evaluate($document);
         $due = $this->calendar->deadlineFor($document);
         $extension = $document->extension;
-        $acting = $document->held_for_user_id ? $this->oic->activeFor($document->held_for_user_id) : null;
-        $viewerActingFor = $viewer ? $this->oic->actingFor($document, $viewer) : null;
+        // Under what the holder acts for the official: an OIC designation, or an Executive Assistant's standing authority
+        $acting = $document->held_for_user_id && $document->currentHolder ? $this->oic->designationFor($document, $document->currentHolder) : null;
+        $viewerDesignation = $viewer ? $this->oic->designationFor($document, $viewer) : null;
+        $viewerActingFor = $viewerDesignation?->official;
         $mayoral = $this->mayoral->present($document);
 
         return [
@@ -60,13 +62,17 @@ class DocumentCompliancePresenter
             'can_veto'   => $mayoral !== null && $mayoral['status'] === 'pending' && $viewer
                 && $document->isHeldBy($viewer)
                 && strtolower((string) $document->status) !== 'returned'
-                && MayoralActionService::isMayor($viewerActingFor ?? $viewer),
+                && MayoralActionService::isMayor($viewerActingFor ?? $viewer)
+                // An Executive Assistant's standing authority does not cover a veto (an Acting Mayor designation does)
+                && $viewerDesignation?->standingTitle === null,
             'acting'     => $acting ? [
                 'officer'   => $document->currentHolder?->name,
                 'official'  => $document->heldFor?->name,
                 'title'     => $acting->title(),
                 'order'     => $acting->designation_order_number,
                 'reference' => $acting->reference(),
+                // An Executive Assistant for the Mayor (no designation order)
+                'standing'  => $acting->standingTitle !== null,
             ] : null,
             // The viewer holds it as Officer-in-Charge: their actions carry the designation
             'viewer_acting_for' => $viewerActingFor?->name,

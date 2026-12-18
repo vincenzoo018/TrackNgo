@@ -110,12 +110,12 @@ class QrCodesPageTest extends TestCase
         DocumentRouteStop::create(['document_id' => $doc->document_id, 'user_id' => $head->id, 'position' => 1, 'signs' => false]);
         DocumentRouteStop::create(['document_id' => $doc->document_id, 'user_id' => $mayor->id, 'position' => 2, 'signs' => false]);
 
-        // An older document sent to the Mayor's office as a whole (no named person)
+        // An older document sent to the Mayor's office as a whole (no named person), still waiting there
         $pooled = Document::forceCreate([
             'reference_number' => 'OCM-2026-0001', 'tracking_number' => 'RS-2026-0002', 'title' => 'Request',
             'submitted_by' => $clerk->id, 'department_id' => $mayorsOffice->department_id, 'type_id' => $type->type_id,
             'classification' => 'normal', 'status' => 'Accepted', 'current_step_index' => 2, 'total_steps' => 7,
-            'current_holder_id' => null, 'current_holder_department_id' => $records->department_id, 'date_filed' => now(),
+            'current_holder_id' => null, 'current_holder_department_id' => $mayorsOffice->department_id, 'date_filed' => now(),
         ]);
         RoutingSlip::forceCreate([
             'document_id' => $pooled->document_id, 'tracking_number' => 'RS-2026-0002', 'from_user_id' => $clerk->id,
@@ -134,5 +134,10 @@ class QrCodesPageTest extends TestCase
         $this->assertSame(['CEO-2026-0001', 'OCM-2026-0001'], $sees($mayor, 'mayor'));                  // on the route; office got the other
         $this->assertSame([], $sees($colleague, 'department-head'));                                    // same office, not involved
         $this->assertSame([], $sees($hr, 'hr'));                                                        // not involved at all
+
+        // Once the pooled document is finished, the office no longer counts: only the people who handled it
+        $pooled->forceFill(['status' => 'completed'])->save();
+        $this->assertSame(['CEO-2026-0001'], $sees($mayor, 'mayor'));
+        $this->assertSame(['CEO-2026-0001', 'OCM-2026-0001'], $sees($clerk, 'receiving'));
     }
 }

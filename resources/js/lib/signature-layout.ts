@@ -134,7 +134,7 @@ export function signatureBlocks(signatories: any[] = []): SignatureBlock[] {
         image: s.signature?.signature_image ?? null,
         // An Officer-in-Charge signed in the official's place: their own name and designation are stamped
         name: (s.signature?.capacity && s.signature?.signer?.name) || s.user?.name || 'Signatory',
-        position: s.signature?.capacity || [s.user?.role?.role_name, s.user?.department?.department_name]
+        position: s.signature?.capacity || [s.user?.role_label || s.user?.role?.role_name, s.user?.department?.department_name]
             .filter(Boolean)
             .join(', '),
         date: formatSignedAt(s.signed_at),

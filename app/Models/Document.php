@@ -197,34 +197,21 @@ class Document extends Model
     }
 
     /**
-     * Documents the user filed or holds, plus (when they belong to a department) those owned by, held by
-     * or routed through their department. Used for the role-scoped dashboards, reports and escalations.
+     * The documents an account sees in its lists, dashboards, reports and notices: only those it personally takes
+     * part in (scopePersonallyInvolving). Belonging to the office that owns, holds or routed a document is not enough,
+     * so a new account starts with an empty list.
      */
     public function scopeInvolving(Builder $query, User $user): Builder
     {
-        return $query->where(function (Builder $q) use ($user) {
-            $q->where('submitted_by', $user->id)
-              ->orWhere('current_holder_id', $user->id);
-
-            if ($user->department_id) {
-                $q->orWhere('department_id', $user->department_id)
-                  ->orWhere('current_holder_department_id', $user->department_id)
-                  ->orWhereHas('routingSlips', function (Builder $rq) use ($user) {
-                      $rq->where('from_department_id', $user->department_id)
-                         ->orWhere('target_department_id', $user->department_id)
-                         ->orWhere('from_user_id', $user->id)
-                         ->orWhere('to_user_id', $user->id);
-                  });
-            }
-        });
+        return $query->personallyInvolving($user);
     }
 
     /**
-     * Documents the user personally takes part in: filed it, holds it (or their office holds it without a named
-     * person), sent / received / acted for one of its routing slips (or one was sent to their office without a named
-     * person), is on its route, signs it, is its addressee, or is the official an Officer-in-Charge holds it for.
-     * Unlike scopeInvolving, merely belonging to the office that owns the document is not enough. Used for the QR
-     * Codes page.
+     * Documents the user personally takes part in: filed it, holds it (or their office holds it, still open, without a
+     * named person), sent / received / acted for one of its routing slips, is on its route, signs it, is its addressee,
+     * or is the official an Officer-in-Charge holds it for.
+     * At the Mayor's step the Mayor and the Executive Assistants share it (MayorDesk). Merely belonging to the office
+     * that owns, holds or routed the document is not enough.
      */
     public function scopePersonallyInvolving(Builder $query, User $user): Builder
     {
@@ -240,19 +227,36 @@ class Document extends Model
                     ->orWhere('to_user_id', $id)
                     ->orWhere('acting_for_user_id', $id)
                     ->orWhere('received_by', $id);
-                  // Sent to the user's office as a whole (no named person): that office handled it
-                  if ($user->department_id) {
-                      $s->orWhere(fn (Builder $pool) => $pool->whereNull('to_user_id')->where('target_department_id', $user->department_id));
-                  }
               }))
               ->orWhereHas('routeStops', fn (Builder $stops) => $stops->where('user_id', $id))
               ->orWhereHas('signatories', fn (Builder $signers) => $signers->where('user_id', $id));
 
-            // An office holding it without a named person: whoever is in that office has to act on it
+            // An open document its office holds without a named person: the office's staff who were already there when
+            // it reached the office have to act on it, never an account made later (see waitsInOfficeOf). Once someone
+            // takes it, or it is finished, only the people who handled it keep it.
             if ($user->department_id) {
                 $q->orWhere(fn (Builder $office) => $office
                     ->whereNull('current_holder_id')
-                    ->where('current_holder_department_id', $user->department_id));
+                    ->where('current_holder_department_id', $user->department_id)
+                    ->whereRaw('LOWER(status) NOT IN (?, ?, ?, ?)', self::CLOSED_STATUSES)
+                    ->when($user->created_at, fn (Builder $since) => $since->where(fn (Builder $arrived) => $arrived
+                        ->where('documents.created_at', '>=', $user->created_at)
+                        ->orWhereHas('routingSlips', fn (Builder $slips) => $slips
+                            ->where('routing_slips.target_department_id', $user->department_id)
+                            ->where('routing_slips.created_at', '>=', $user->created_at)))));
+            }
+
+            // Waiting at a Mayor's step: an Executive Assistant may act on it for the Mayor (MayorDesk::officialFor); the
+            // Mayor's own are theirs already (held by or for them)
+            $desk = app(\App\Services\Document\MayorDesk::class);
+            if ($desk->isAssistant($user)) {
+                $mayors = $desk->members()['mayors'];
+                $q->orWhere(fn (Builder $waiting) => $waiting
+                    ->where('route_based', true)
+                    ->where('is_physical', false)
+                    ->whereRaw('LOWER(status) NOT IN (?, ?, ?, ?, ?, ?)', ['returned', 'approved', ...self::CLOSED_STATUSES])
+                    ->where(fn (Builder $held) => $held->whereIn('current_holder_id', $mayors)->orWhereIn('held_for_user_id', $mayors))
+                    ->whereHas('routeStops', fn (Builder $stops) => $stops->whereIn('user_id', $mayors)->whereNull('approved_at')));
             }
         });
     }
@@ -419,11 +423,35 @@ class Document extends Model
         return !$withClerk;
     }
 
+    /**
+     * The open document waits in the user's office without a named person, and reached that office while the user's
+     * account existed: an office's queue belongs to the staff who were there when it arrived, so an account made later
+     * starts empty (the same rule as scopePersonallyInvolving).
+     */
+    public function waitsInOfficeOf(User $user): bool
+    {
+        if (!$user->department_id || $this->current_holder_id || $this->isClosed()
+            || (int) $this->current_holder_department_id !== (int) $user->department_id) {
+            return false;
+        }
+        if (!$user->created_at || ($this->created_at && $this->created_at->gte($user->created_at))) {
+            return true;
+        }
+
+        return $this->routingSlips()
+            ->where('routing_slips.target_department_id', $user->department_id)
+            ->where('routing_slips.created_at', '>=', $user->created_at)
+            ->exists();
+    }
+
     public function isHeldBy(User $user): bool
     {
-        return $this->current_holder_id
+        $held = $this->current_holder_id
             ? (int) $this->current_holder_id === (int) $user->id
-            : (!$this->current_holder_department_id || (int) $this->current_holder_department_id === (int) $user->department_id);
+            : (!$this->current_holder_department_id || $this->waitsInOfficeOf($user));
+
+        // At the Mayor's step the Mayor and the Executive Assistants share it (App\Services\Document\MayorDesk)
+        return $held || app(\App\Services\Document\MayorDesk::class)->canAct($this, $user);
     }
 
     /**
