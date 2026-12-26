@@ -69,7 +69,6 @@ export function DocumentCompliancePanel({ doc, role }: { doc: any; role: string 
                 <h2 className="text-[15px] font-semibold text-slate-900">Deadline &amp; Legal Status</h2>
                 {isReceiving && (
                     <div className="flex items-center gap-3 text-[13px] font-medium">
-                        <Link href={`/receiving/documents/${doc.document_id}/arta-timeline`} className="text-[#0066cc] hover:underline">ARTA Timeline</Link>
                         <Link href={`/receiving/documents/${doc.document_id}/location-map`} className="text-[#0066cc] hover:underline">Location</Link>
                     </div>
                 )}

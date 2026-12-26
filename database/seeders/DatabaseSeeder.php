@@ -37,7 +37,7 @@ class DatabaseSeeder extends Seeder
         }
 
         // Custom roles (Admin → Roles): built on a built-in role, limited to the modules ticked for them
-        $allModules = ['documents', 'routing-slips', 'qr', 'audit-trail', 'reports', 'archived'];
+        $allModules = ['documents', 'routing-slips', 'audit-trail', 'reports', 'archived'];
         foreach ([['Executive Assistant', 'Mayor'], ['Secretary', 'Department Head']] as [$name, $base]) {
             Role::firstOrCreate(['role_name' => $name], [
                 'position'     => $name,

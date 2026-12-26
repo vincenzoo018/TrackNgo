@@ -33,7 +33,7 @@ return [
         'local' => [
             'driver' => 'local',
             'root' => storage_path('app/private'),
-            // Private files (document files, templates) are served only by their controllers, after an access check
+            // Private files (document files) are served only by their controllers, after an access check
             'serve' => false,
             'throw' => false,
             'report' => false,

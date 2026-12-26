@@ -323,8 +323,8 @@ export default function TrackngoLayout({ children, breadcrumbs, role }: Trackngo
         setMobileOpen(false);
     }, [url]);
 
-    // A document's ARTA Timeline / Location Map (/receiving/documents/{id}/arta-timeline) belongs to that menu item, not My Documents
-    const lookupSection = url.split('?')[0].match(/\/documents\/\d+\/(arta-timeline|location-map)$/)?.[1];
+    // A document's Location Map (/receiving/documents/{id}/location-map) belongs to that menu item, not My Documents
+    const lookupSection = url.split('?')[0].match(/\/documents\/\d+\/(location-map)$/)?.[1];
 
     const isActive = (href: string) => {
         if (lookupSection) {

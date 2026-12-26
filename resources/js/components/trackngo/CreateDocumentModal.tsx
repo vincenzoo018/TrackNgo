@@ -111,9 +111,8 @@ export default function CreateDocumentModal({
         // Paper-only: what the bundle holds, so each office can check nothing is missing
         paper_contents: '',
     });
-    // The chosen type: its blank-form templates (Admin → Document Templates) and whether the Mayor must act on it
+    // The chosen type: whether the Mayor must act on it
     const selectedType = documentTypes.find((t: any) => String(t.type_id) === String(data.type_id));
-    const typeTemplates = ((props as any).dbTemplates ?? []).filter((t: any) => data.type_id && String(t.type_id) === String(data.type_id));
     // Supporting files are read like the main document (text, and a searchable PDF for a scan or photo)
     const supportingText = useSupportingFileText(maxUploadBytes);
     const swapAttachment = (original: File, converted: File) =>
@@ -632,21 +631,9 @@ export default function CreateDocumentModal({
                         {errors.type_id && <p className={errorClass}>{errors.type_id}</p>}
                     </div>
                     <p className="sm:col-span-2 -mt-2 text-[11px] text-[var(--tng-slate-500)]">Detected from the file. Please check before submitting.</p>
-                    {(selectedType?.requires_mayoral_action || typeTemplates.length > 0) && (
+                    {selectedType?.requires_mayoral_action && (
                         <div className="sm:col-span-2 -mt-1 space-y-1 text-[12px] text-[var(--tng-slate-600)]">
-                            {selectedType?.requires_mayoral_action && (
-                                <p>An ordinance / resolution goes to the City Mayor, who has 10 calendar days to sign or veto it (LGC Sec. 54). Include the Mayor on the route.</p>
-                            )}
-                            {typeTemplates.length > 0 && (
-                                <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                                    <span>Template:</span>
-                                    {typeTemplates.map((t: any) => (
-                                        <a key={t.id} href={`/templates/${t.id}/download`} className="inline-flex items-center gap-1 font-medium text-[#0066cc] hover:underline">
-                                            <FileText className="h-3.5 w-3.5" /> {t.name}
-                                        </a>
-                                    ))}
-                                </p>
-                            )}
+                            <p>An ordinance / resolution goes to the City Mayor, who has 10 calendar days to sign or veto it (LGC Sec. 54). Include the Mayor on the route.</p>
                         </div>
                     )}
                 </div>

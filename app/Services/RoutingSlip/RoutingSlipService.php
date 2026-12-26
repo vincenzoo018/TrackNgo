@@ -6,7 +6,6 @@ use App\Contracts\RoutingSlipServiceInterface;
 use App\Contracts\RoutingSlipTimelineCalculatorInterface;
 use App\Models\Department;
 use App\Models\Document;
-use App\Models\DocumentTemplate;
 use App\Models\DocumentType;
 use App\Models\RoutingSlip;
 use App\Models\User;
@@ -89,7 +88,6 @@ class RoutingSlipService implements RoutingSlipServiceInterface
                 ->select('users.*', 'roles.role_name', 'departments.department_name')
                 ->where('users.is_active', true)
                 ->get(),
-            'dbTemplates'      => DocumentTemplate::where('is_active', true)->orderBy('name')->get(['id', 'name', 'type_id', 'file_name']),
             'routingSlips'     => $formattedSlips,
             'timelineGroups'   => $timelineGroups,
             'departments'      => $departments,

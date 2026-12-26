@@ -103,8 +103,6 @@ Route::middleware(['auth', 'active', 'module'])->group(function () {
 
     // Written notice of the extension (printable / PDF), for the people handling the document
     Route::get('/documents/{id}/extension-notice', [\App\Http\Controllers\DocumentComplianceController::class, 'notice'])->whereNumber('id')->name('documents.extensionNotice');
-    // Blank forms / templates offered when filing a document of their type
-    Route::get('/templates/{id}/download', [\App\Http\Controllers\Admin\DocumentTemplateController::class, 'download'])->whereNumber('id')->name('templates.download');
 
     // Philippine address lookup (PSA PSGC) for the client address dropdowns
     Route::get('/locations/provinces', [\App\Http\Controllers\LocationController::class, 'provinces'])->name('locations.provinces');
@@ -157,8 +155,10 @@ Route::middleware(['auth', 'active', 'module'])->group(function () {
         Route::get('/documents/{id}/versions', [\App\Http\Controllers\DocumentRevisionController::class, 'index']);
         Route::get('/routing-slips', [\App\Http\Controllers\RoutingSlipController::class, 'index']);
         Route::get('/audit-trail', [\App\Http\Controllers\AuditTrailController::class, 'index']);
-        Route::get('/qr', [\App\Http\Controllers\QrCodeController::class, 'index']);
-        Route::get('/qr-codes', [\App\Http\Controllers\QrCodeController::class, 'index']);
+        // The QR Codes page was removed (Dec 2026): a document's QR is on its own page and on its routing slip.
+        // Old links land on Routing Slips (Scan QR is there)
+        Route::get('/qr', fn (\Illuminate\Http\Request $request) => redirect('/' . $request->segment(1) . '/routing-slips'));
+        Route::get('/qr-codes', fn (\Illuminate\Http\Request $request) => redirect('/' . $request->segment(1) . '/routing-slips'));
         Route::get('/reports', [\App\Http\Controllers\ReportController::class, 'index']);
     };
 
@@ -241,11 +241,8 @@ Route::middleware(['auth', 'active', 'module'])->group(function () {
         Route::get('/notifications/sms', [\App\Http\Controllers\Admin\SmsDashboardController::class, 'index']);
         Route::get('/notifications/email', [\App\Http\Controllers\Admin\EmailDashboardController::class, 'index']);
         Route::post('/notifications/email/{id}/retry', [\App\Http\Controllers\Admin\EmailDashboardController::class, 'retry'])->whereNumber('id');
-        Route::get('/templates', [\App\Http\Controllers\Admin\DocumentTemplateController::class, 'index']);
-        Route::post('/templates', [\App\Http\Controllers\Admin\DocumentTemplateController::class, 'store']);
-        // POST (not PUT) so a replacement file can be uploaded
-        Route::post('/templates/{id}', [\App\Http\Controllers\Admin\DocumentTemplateController::class, 'update'])->whereNumber('id');
-        Route::delete('/templates/{id}', [\App\Http\Controllers\Admin\DocumentTemplateController::class, 'destroy'])->whereNumber('id');
+        // The Document Templates page (blank forms offered when filing) was removed in Dec 2026: it was never used
+        Route::redirect('/templates', '/admin/system');
         // The Admin's overdue documents are the Overdue tab of All Documents (same rule as the dashboard's Overdue
         // card); the separate "Overdue Documents" page was removed from the menu in Dec 2026 and old links land there
         Route::redirect('/escalations', '/admin/documents?tab=overdue');
@@ -256,10 +253,11 @@ Route::middleware(['auth', 'active', 'module'])->group(function () {
         $rolePages('receiving', 'receiving', 'receiving/documents/Show');
         // GET /documents/create removed - handled via modal in Index.tsx
         Route::post('/documents', [\App\Http\Controllers\DocumentController::class, 'store']);
-        // ARTA Timeline and Location Map of any document: from its page, or found by tracking / reference number
-        Route::get('/arta-timeline', [\App\Http\Controllers\Receiving\DocumentLookupController::class, 'search'])->defaults('page', 'arta-timeline');
-        Route::get('/location-map', [\App\Http\Controllers\Receiving\DocumentLookupController::class, 'search'])->defaults('page', 'location-map');
-        Route::get('/documents/{id}/arta-timeline', [\App\Http\Controllers\Receiving\DocumentLookupController::class, 'artaTimeline'])->whereNumber('id');
+        // Location Map of any document: from its page, or found by tracking / reference number. (The ARTA Timeline
+        // page was removed in Dec 2026; old links land on the Overdue tab of My Documents.)
+        Route::get('/location-map', [\App\Http\Controllers\Receiving\DocumentLookupController::class, 'search']);
+        Route::redirect('/arta-timeline', '/receiving/documents?tab=overdue');
+        Route::get('/documents/{id}/arta-timeline', fn (int $id) => redirect("/receiving/documents/{$id}"))->whereNumber('id');
         Route::get('/documents/{id}/ocr-workspace', [\App\Http\Controllers\DocumentController::class, 'ocrWorkspace']);
         Route::get('/documents/{id}/location-map', [\App\Http\Controllers\Receiving\DocumentLookupController::class, 'locationMap'])->whereNumber('id');
         Route::post('/documents/{id}/physical-location', [\App\Http\Controllers\Receiving\DocumentLookupController::class, 'storePhysicalLocation'])->whereNumber('id');

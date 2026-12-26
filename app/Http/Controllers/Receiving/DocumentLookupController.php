@@ -7,122 +7,51 @@ use App\Http\Controllers\Controller;
 use App\Models\Department;
 use App\Models\Document;
 use App\Models\DocumentPhysicalLocation;
-use App\Services\Calendar\WorkingDayCalendar;
 use App\Services\Cart\ArtaClock;
 use App\Services\Cart\CartMonitoringService;
 use App\Services\Document\DocumentRoute;
-use App\Services\Document\MayoralActionService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 use Inertia\Inertia;
 use Inertia\Response;
 
 /**
- * Receiving → ARTA Timeline and Location Map, opened from a document's page or found by tracking / reference number.
- * Both show record data only (never the file). Internal documents are left out: their deadline and paper location
- * belong to the offices handling them (Document::isRecordOnlyFor).
+ * Receiving → Location Map, opened from a document's page or found by tracking / reference number.
+ * It shows record data only (never the file). Internal documents are left out: their paper location belongs to the
+ * offices handling them (Document::isRecordOnlyFor).
+ *
+ * The clerk's separate "ARTA Timeline" page was removed (Dec 2026): a document's deadline is on its own page
+ * (DocumentCompliancePanel), and the clerk's overdue documents are the Overdue tab of My Documents.
  */
 class DocumentLookupController extends Controller
 {
     public function __construct(
-        protected WorkingDayCalendar $calendar,
-        protected ArtaClock $clock,
-        protected CartMonitoringService $monitoring,
-        protected MayoralActionService $mayoral
+        protected CartMonitoringService $monitoring
     ) {}
 
-    /** ?q=<tracking or reference number> opens that document's page of the lookup; without q, the search page */
-    public function search(Request $request, string $page): Response|RedirectResponse
+    /** ?q=<tracking or reference number> opens that document's Location Map; without q, the search page */
+    public function search(Request $request): Response|RedirectResponse
     {
         $q = strtoupper(trim((string) $request->query('q', '')));
         if ($q !== '') {
             $document = Document::where('tracking_number', $q)->orWhere('reference_number', preg_replace('/^PENDING-/', '', $q))->first();
             if ($document && !$document->isRecordOnlyFor($request->user())) {
-                return redirect("/receiving/documents/{$document->document_id}/{$page}");
+                return redirect("/receiving/documents/{$document->document_id}/location-map");
             }
         }
 
-        return $this->searchPage($page, $q, $q !== '', isset($document) && $document !== null);
+        return $this->searchPage($q, $q !== '', isset($document) && $document !== null);
     }
 
     /** The search page; $internal when the number belongs to an internal document the clerk may not look into */
-    private function searchPage(string $page, string $q, bool $notFound, bool $internal = false): Response
+    private function searchPage(string $q, bool $notFound, bool $internal = false): Response
     {
-        $timeline = $page === 'arta-timeline';
-
-        return Inertia::render($timeline ? 'receiving/documents/ArtaTimeline' : 'receiving/documents/LocationMap', [
+        return Inertia::render('receiving/documents/LocationMap', [
             'document' => null,
             'query'    => $q,
             'notFound' => $notFound,
             'internal' => $internal,
-            'recent'   => $timeline ? [] : $this->recent(),
-            // ARTA Timeline: the documents to follow up (approaching the deadline, due today or overdue)
-            'followUp' => $timeline ? $this->followUp() : [],
-        ]);
-    }
-
-    public function artaTimeline(Request $request, int $id): Response
-    {
-        $document = Document::with(['type', 'extension.extender', 'department', 'currentHolder', 'currentHolderDepartment'])->findOrFail($id);
-        if ($document->isRecordOnlyFor($request->user())) {
-            return $this->searchPage('arta-timeline', (string) ($document->tracking_number ?: $document->reference_number), true, true);
-        }
-        $timing = $this->clock->evaluate($document);
-        $assigned = $this->calendar->day($timing['assigned_at']);
-        $due = $this->calendar->deadlineFor($document);
-        $originalDue = $document->extension ? $this->calendar->day($document->extension->previous_due_date) : $due;
-        $closed = ArtaClock::isClosed($document);
-        $end = $closed
-            ? $this->calendar->day($document->completed_at ?? $document->updated_at)
-            : $this->calendar->day(now());
-        $last = $end->greaterThan($due) ? $end : $due;
-        $working = $timing['working_days'];
-
-        // Every day from filing to the later of the deadline and today (or the day it closed)
-        $days = [];
-        $count = 0;
-        for ($day = $assigned->copy(); $day->lte($last); $day->addDay()) {
-            $isStart = $day->isSameDay($assigned);
-            $holiday = $this->calendar->holidayName($day);
-            $counts = !$isStart && (!$working || $this->calendar->isWorkingDay($day));
-            $count += $counts ? 1 : 0;
-            $days[] = [
-                'date'      => $day->toDateString(),
-                'kind'      => $isStart ? 'filed' : ($counts ? 'counted' : ($holiday ? 'holiday' : 'weekend')),
-                'label'     => $holiday ?? ($day->isWeekend() && $working ? ($day->isSaturday() ? 'Saturday' : 'Sunday') : null),
-                'number'    => $counts ? $count : null,
-                'overdue'   => $counts && $count > $timing['allowed_days'],
-                'extension' => $counts && $document->extension && $day->greaterThan($originalDue) && $day->lte($due),
-                'is_due'    => $day->isSameDay($due),
-                'is_today'  => $day->isSameDay($this->calendar->day(now())),
-            ];
-        }
-
-        return Inertia::render('receiving/documents/ArtaTimeline', [
-            'document' => $this->summary($document) + [
-                'category'       => $document->type?->service_category,
-                'period_days'    => $this->calendar->processingDays($document->type),
-                'working_days'   => $working,
-                'filed_at'       => ($document->date_filed ?? $document->created_at)?->toIso8601String(),
-                'original_due'   => $originalDue->toDateString(),
-                'due_date'       => $due->toDateString(),
-                'timing'         => collect($timing)->only(['allowed_days', 'elapsed_days', 'remaining_days', 'overdue_days', 'status', 'completed_late'])->all(),
-                'extension'      => $document->extension ? [
-                    'reason'      => $document->contentsVisibleTo() ? $document->extension->reason : null,
-                    'by'          => $document->extension->extender?->name,
-                    'at'          => $document->extension->extended_at->toIso8601String(),
-                    'days'        => $document->extension->extended_days,
-                    'notified'    => $document->extension->notified_client,
-                ] : null,
-
-                'mayoral'        => $this->mayoral->present($document),
-            ],
-            'days'     => $days,
-            'offices'  => $this->monitoring->hops(collect([$document]))->get($document->document_id, collect())->values(),
-            'query'    => '',
-            'notFound' => false,
-            'recent'   => [],
+            'recent'   => $this->recent(),
         ]);
     }
 
@@ -130,7 +59,7 @@ class DocumentLookupController extends Controller
     {
         $document = Document::with(['currentHolder.role', 'currentHolderDepartment', 'heldFor', 'department', 'type', 'physicalLocations.department', 'physicalLocations.recorder'])->findOrFail($id);
         if ($document->isRecordOnlyFor($request->user())) {
-            return $this->searchPage('location-map', (string) ($document->tracking_number ?: $document->reference_number), true, true);
+            return $this->searchPage((string) ($document->tracking_number ?: $document->reference_number), true, true);
         }
         $hops = $this->monitoring->hops(collect([$document]))->get($document->document_id, collect())->values();
         $current = null;
@@ -208,40 +137,6 @@ class DocumentLookupController extends Controller
             'office'           => $document->department?->department_name,
             'is_internal'      => (bool) $document->is_internal,
         ];
-    }
-
-    /**
-     * External documents in process that need a follow-up, every one of them: overdue first (most days late first),
-     * then due today, then approaching the deadline (fewest days left first). Documents still well within their
-     * period are left out.
-     */
-    private function followUp(): array
-    {
-        $rank = [ArtaClock::OVERDUE => 0, ArtaClock::DUE => 1, ArtaClock::APPROACHING => 2];
-
-        return Document::with(['type', 'currentHolder', 'currentHolderDepartment'])
-            ->where('is_internal', false)
-            ->whereRaw('LOWER(status) NOT IN (' . ArtaClock::placeholders() . ')', ArtaClock::CLOSED_STATUSES)
-            ->get()
-            ->map(fn (Document $document) => ['document' => $document, 'timing' => $this->clock->evaluate($document)])
-            ->filter(fn (array $row) => isset($rank[$row['timing']['status']]))
-            ->sort(fn (array $a, array $b) => [$rank[$a['timing']['status']], -$a['timing']['overdue_days'], $a['timing']['remaining_days']]
-                <=> [$rank[$b['timing']['status']], -$b['timing']['overdue_days'], $b['timing']['remaining_days']])
-            ->map(fn (array $row) => [
-                'document_id'      => $row['document']->document_id,
-                'reference_number' => $row['document']->reference_number,
-                'tracking_number'  => $row['document']->tracking_number,
-                'title'            => $row['document']->visibleTitle(),
-                'type'             => $row['document']->type?->type_name,
-                'due_date'         => $row['timing']['deadline']->toDateString(),
-                'status'           => $row['timing']['status'],
-                'remaining_days'   => $row['timing']['remaining_days'],
-                'overdue_days'     => $row['timing']['overdue_days'],
-                // Who to follow up with
-                'holder'           => $row['document']->currentHolder?->name ?? $row['document']->currentHolderDepartment?->department_name,
-            ])
-            ->values()
-            ->all();
     }
 
     /** External documents still in process, nearest deadline first (shown on the Location Map search page) */

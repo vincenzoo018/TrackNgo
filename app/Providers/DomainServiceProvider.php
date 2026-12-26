@@ -33,7 +33,6 @@ class DomainServiceProvider extends ServiceProvider
         \App\Contracts\SignatureServiceInterface::class              => \App\Services\Signature\SignatureService::class,
 
         // QR Code Traceability
-        \App\Contracts\QrCodeServiceInterface::class                 => \App\Services\QrCode\QrCodeService::class,
     ];
 
     /**

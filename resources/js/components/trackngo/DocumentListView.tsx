@@ -2,14 +2,12 @@ import { Link, router, usePage } from '@inertiajs/react';
 import { Lock, Search } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArtaBadge } from '@/components/trackngo/ArtaBadge';
-import { BaseModal } from '@/components/trackngo/BaseModal';
 import { ExportPasswordModal } from '@/components/trackngo/ExportPasswordModal';
 import { ReturnMarker, RushBadge, SeverityPill } from '@/components/trackngo/SeverityPill';
 import { StepDots } from '@/components/trackngo/StepProgress';
 import TablePagination from '@/components/trackngo/TablePagination';
 import { getArtaDaysLeft } from '@/lib/arta';
 import { isCurrentHolder } from '@/lib/document-holder';
-import { qrDataUrl, useTrackingLink } from '@/lib/qr';
 import { isOpenRush } from '@/lib/rush';
 import type { StandardizedStatus } from '@/lib/status-helper';
 import { getStandardizedStatus } from '@/lib/status-helper';
@@ -46,8 +44,10 @@ export type DocumentListViewProps = {
     /** Bulk action on the selected rows (e.g. the Mayor's batch endorse) */
     bulkAction?: { label: string; run: (ids: number[]) => void };
     statusOptions?: StandardizedStatus[];
-    /** The Overdue tab (off for the Receiving Clerk, whose overdue documents are on the ARTA Timeline page) */
+    /** The Overdue tab */
     showOverdueTab?: boolean;
+    /** Which documents the Overdue tab looks at (the Receiving Clerk's: external ones; internal ones have no deadline for the clerk) */
+    overdueScope?: (doc: any) => boolean;
 };
 
 type SortKey = 'date' | 'ref';
@@ -86,6 +86,7 @@ export function DocumentListView({
     bulkAction,
     statusOptions = ['Received', 'Ongoing', 'Sent', 'Returned'],
     showOverdueTab = true,
+    overdueScope,
 }: DocumentListViewProps) {
     // ?tab=overdue (the dashboard's Overdue card) opens that tab
     const requestedTab = new URLSearchParams(usePage().url.split('?')[1] ?? '').get('tab');
@@ -99,8 +100,6 @@ export function DocumentListView({
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
-    const [qrDoc, setQrDoc] = useState<any | null>(null);
-    const trackingLinkFor = useTrackingLink();
     const [exportOpen, setExportOpen] = useState(false);
     const [toast, setToast] = useState<string | null>(null);
     // Row just submitted from the create modal: highlighted briefly
@@ -163,8 +162,8 @@ export function DocumentListView({
         returnedTab,
         ...tabs,
         // Still open past the ARTA deadline (DocumentListQuery::overdue counts the dashboard's Overdue card the same way)
-        ...(showOverdueTab ? [{ id: 'overdue', label: 'Overdue', match: (doc: any) => (getArtaDaysLeft(doc) ?? 0) < 0 }] : []),
-    ], [needsAction, needsActionLabel, allLabel, allFilter, returnedTab, tabs, showOverdueTab]);
+        ...(showOverdueTab ? [{ id: 'overdue', label: 'Overdue', match: (doc: any) => (overdueScope?.(doc) ?? true) && (getArtaDaysLeft(doc) ?? 0) < 0 }] : []),
+    ], [needsAction, needsActionLabel, allLabel, allFilter, returnedTab, tabs, showOverdueTab, overdueScope]);
 
     const tabCounts = useMemo(() => {
         const counts: Record<string, number> = {};
@@ -278,26 +277,6 @@ export function DocumentListView({
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
-    };
-
-    const qrValue = qrDoc ? (qrDoc.tracking_number || qrDoc.reference_number) : '';
-    // Scanning opens the public tracking page for this document
-    const qrLink = qrValue ? trackingLinkFor(qrValue) : '';
-    const qrImage = qrValue ? qrDataUrl(qrLink) : '';
-
-    const printQr = () => {
-        const win = window.open('', '_blank', 'width=420,height=560');
-
-        if (!win || !qrDoc) {
-            return;
-        }
-
-        win.document.write(`<html><head><title>${qrValue}</title></head><body style="font-family:sans-serif;text-align:center;padding:24px">
-            <img src="${qrImage}" style="width:240px;height:240px" onload="window.print()" />
-            <h2 style="margin:12px 0 4px">${qrValue}</h2><p style="margin:0;color:#555">${qrDoc.reference_number}</p>
-            <p style="margin:6px 0 0;font-size:11px;color:#777;word-break:break-all">${qrLink}</p>
-            <p style="color:#333">${String(qrDoc.title || '').replace(/</g, '&lt;')}</p></body></html>`);
-        win.document.close();
     };
 
     const emptyMessage = activeTab === 'needs_action'
@@ -525,7 +504,7 @@ export function DocumentListView({
                                             </td>
                                             <td className="px-4 py-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                                                 <Link href={url} className={cn(textButton, 'text-[#0066cc] hover:bg-blue-50')}>Open</Link>
-                                                <button type="button" onClick={() => setQrDoc(doc)} className={cn(textButton, 'text-slate-600 hover:bg-slate-100')}>QR</button>
+                                                {/* No QR button here: a document's QR is on its own page and its routing slip */}
                                                 {/* No Delete: documents are official records, nobody deletes them (not even the Admin) */}
                                             </td>
                                         </tr>
@@ -556,30 +535,6 @@ export function DocumentListView({
                     />
                 </div>
             </div>
-
-            <BaseModal
-                isOpen={Boolean(qrDoc)}
-                onClose={() => setQrDoc(null)}
-                title="Document QR Code"
-                identifier={qrDoc?.reference_number}
-                maxWidth="max-w-sm"
-                footer={
-                    <>
-                        <button type="button" onClick={() => setQrDoc(null)} className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100">Close</button>
-                        <button type="button" onClick={printQr} className="rounded-lg bg-[#0066cc] px-4 py-2 text-sm font-medium text-white hover:bg-[#005bb5]">Print QR</button>
-                    </>
-                }
-            >
-                {qrDoc && (
-                    <div className="text-center">
-                        <img src={qrImage} alt={`QR code for ${qrValue}`} className="mx-auto h-48 w-48 rounded-lg border border-slate-200 p-2" />
-                        <p className="mt-3 font-mono text-[15px] font-semibold text-slate-900">{qrValue}</p>
-                        <p className="mt-1 text-[13px] text-slate-600">{qrDoc.title}</p>
-                        <p className="mt-1 text-[12px] text-slate-400">Scan to track this document</p>
-                        <p className="mt-0.5 break-all text-[11px] text-slate-400">{qrLink}</p>
-                    </div>
-                )}
-            </BaseModal>
 
             <ExportPasswordModal
                 isOpen={exportOpen}

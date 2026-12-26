@@ -117,14 +117,11 @@ class InternalRoutingAndSignatureTest extends TestCase
         $this->actingAs($this->clerk)->get('/receiving/documents')->assertInertia(fn (AssertableInertia $page) => $page
             ->where('dbDocuments', fn ($docs) => collect($docs)->pluck('document_id')->intersect([$doc->document_id, $other->document_id])->count() === 2
                 && collect($docs)->firstWhere('document_id', $doc->document_id)['current_holder']['id'] === $this->recipient->id));
-        // ...but its deadline and paper location are not the clerk's to look into
+        // ...but its paper location is not the clerk's to look into
         $this->get('/receiving/location-map?q=' . $doc->tracking_number)->assertInertia(fn (AssertableInertia $page) => $page
             ->where('document', null)->where('notFound', true)->where('internal', true));
         $this->get("/receiving/documents/{$doc->document_id}/location-map")->assertInertia(fn (AssertableInertia $page) => $page
             ->where('document', null)->where('internal', true));
-        $this->get("/receiving/documents/{$doc->document_id}/arta-timeline")->assertInertia(fn (AssertableInertia $page) => $page
-            ->where('document', null)->where('internal', true)
-            ->where('followUp', fn ($list) => collect($list)->doesntContain('document_id', $doc->document_id)));
 
         // Only the holder acts on it
         $this->post("/documents/{$doc->document_id}/accept")->assertForbidden();

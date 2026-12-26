@@ -5,6 +5,9 @@ import TrackngoLayout from '@/layouts/trackngo/TrackngoLayout';
 import { describeHolder, isClosedStatus, isCurrentHolder } from '@/lib/document-holder';
 import CreateDocumentModal from './CreateDocumentModal';
 
+// The clerk's Overdue tab looks at external documents only (the dashboard's Overdue card counts the same ones)
+const isExternal = (doc: any) => !doc.is_internal;
+
 export default function ReceivingDocumentsIndex() {
     const { props } = usePage<any>();
     const documents = (props.dbDocuments || []) as any[];
@@ -80,9 +83,9 @@ export default function ReceivingDocumentsIndex() {
                 )}
                 onCreate={() => setIsCreateModalOpen(true)}
                 exportFileName="documents.csv"
-                // Overdue documents: the ARTA Timeline page (every external document in process, near or past its
-                // deadline); an Overdue tab here repeated it and also showed internal documents' deadlines
-                showOverdueTab={false}
+                // Overdue tab: external documents only (internal ones are record-only for the clerk, without deadlines);
+                // it replaced the separate ARTA Timeline page (Dec 2026)
+                overdueScope={isExternal}
             />
 
             <CreateDocumentModal

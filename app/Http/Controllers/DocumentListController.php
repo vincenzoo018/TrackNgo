@@ -160,8 +160,6 @@ class DocumentListController extends Controller
                 ->select('users.*', 'roles.role_name', 'departments.department_name')
                 ->where('users.is_active', true)
                 ->get(),
-            // Blank forms offered in the filing form for the chosen document type
-            'dbTemplates'     => \App\Models\DocumentTemplate::where('is_active', true)->orderBy('name')->get(['id', 'name', 'type_id', 'file_name']),
         ]);
     }
 

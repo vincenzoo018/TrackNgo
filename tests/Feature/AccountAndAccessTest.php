@@ -250,13 +250,16 @@ class AccountAndAccessTest extends TestCase
             ->where('kpiMetrics.overdueDocuments', 2)
             ->where('kpiLinks.overdue', '/admin/documents?tab=overdue'));
 
-        // The clerk's card opens the ARTA Timeline (external documents only; My Documents has no Overdue tab)
+        // The clerk's card opens the Overdue tab of My Documents (external documents only: internal ones are
+        // record-only for the clerk, without deadlines)
         $this->actingAs($this->clerk)->get('/receiving')->assertInertia(fn (Assert $page) => $page
             ->component('dashboard/Index')
             ->where('kpiMetrics.overdueDocuments', 1)
-            ->where('kpiLinks.overdue', '/receiving/arta-timeline'));
-        $timeline = collect($this->actingAs($this->clerk)->get('/receiving/arta-timeline')->assertOk()->viewData('page')['props']['followUp']);
-        $this->assertSame([$overdue->document_id], $timeline->where('status', 'overdue')->pluck('document_id')->values()->all());
+            ->where('kpiLinks.overdue', '/receiving/documents?tab=overdue'));
+        $this->actingAs($this->clerk)->get('/receiving/documents')->assertInertia(fn (Assert $page) => $page
+            ->where('dbDocuments', fn ($docs) => collect($docs)->contains('document_id', $overdue->document_id)));
+        // The ARTA Timeline page was removed; its old address lands on that tab
+        $this->actingAs($this->clerk)->get('/receiving/arta-timeline')->assertRedirect('/receiving/documents?tab=overdue');
     }
 
     public function test_nobody_changes_their_own_role_office_or_status(): void

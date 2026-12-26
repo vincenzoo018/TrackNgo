@@ -65,7 +65,7 @@ class CustomRolesAndMayorDeskTest extends TestCase
         $mayorRole = Role::where('role_name', 'Mayor')->firstOrFail();
         $this->assistantRole = Role::create([
             'role_name' => 'Executive Assistant', 'position' => 'Executive Assistant', 'base_role_id' => $mayorRole->role_id,
-            'modules'   => ['documents', 'routing-slips', 'qr', 'audit-trail', 'reports', 'archived'],
+            'modules'   => ['documents', 'routing-slips', 'audit-trail', 'reports', 'archived'],
         ]);
         $this->assistant = $this->makeUser('Jim', 'Mayor', $this->mayorOffice, ['custom_role_id' => $this->assistantRole->role_id]);
 

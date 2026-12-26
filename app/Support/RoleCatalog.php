@@ -51,7 +51,6 @@ final class RoleCatalog
         'department-head' => [
             'documents'     => 'Endorsements',
             'routing-slips' => 'Routing Slips',
-            'qr'            => 'QR Codes',
             'audit-trail'   => 'Audit Trail',
             'reports'       => 'Reports',
             'archived'      => 'Archived',
@@ -59,7 +58,6 @@ final class RoleCatalog
         'mayor' => [
             'documents'     => 'My Documents',
             'routing-slips' => 'Routing Slips',
-            'qr'            => 'QR Codes',
             'audit-trail'   => 'Audit Trail',
             'reports'       => 'Reports',
             'archived'      => 'Archived',
@@ -67,9 +65,7 @@ final class RoleCatalog
         'receiving' => [
             'documents'     => 'My Documents',
             'routing-slips' => 'Routing Slips',
-            'arta-timeline' => 'ARTA Timeline',
             'location-map'  => 'Location Map',
-            'qr'            => 'QR Codes',
             'audit-trail'   => 'Audit Trail',
             'archived'      => 'Archived',
             'reports'       => 'Reports',
@@ -79,7 +75,6 @@ final class RoleCatalog
             'employees'     => 'Employee Records',
             'leave'         => 'Leave Management',
             'routing-slips' => 'Routing Slips',
-            'qr'            => 'QR Codes',
             'audit-trail'   => 'Audit Trail',
             'archived'      => 'Archived',
             'reports'       => 'Reports',
@@ -95,7 +90,7 @@ final class RoleCatalog
 
     /** Other addresses of a module's pages and actions ('*': every area) */
     private const ALIASES = [
-        '*'    => ['qr-codes' => 'qr'],
+        '*'    => [],
         // Account changes posted from Employee Records
         'hr'   => ['users' => 'employees'],
         // Follow-ups and closing notices are Document Monitoring's actions

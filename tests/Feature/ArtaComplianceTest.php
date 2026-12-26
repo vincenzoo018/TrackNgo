@@ -502,23 +502,6 @@ class ArtaComplianceTest extends TestCase
             AuditTrail::where('document_id', $doc->document_id)->where('action', 'Printed')->sole()->description);
     }
 
-    public function test_the_arta_timeline_lists_every_document_near_its_deadline_or_overdue(): void
-    {
-        $overdue = $this->fileExternal([$this->stop($this->engineer)]);
-        $due = $this->fileExternal([$this->stop($this->budget)]);
-        $fine = $this->fileExternal([$this->stop($this->engineer)]);
-        $overdue->forceFill(['date_filed' => '2026-11-10 09:00:00', 'arta_due_date' => '2026-11-17'])->saveQuietly();
-        $due->forceFill(['date_filed' => '2026-11-18 09:00:00', 'arta_due_date' => '2026-11-25'])->saveQuietly();
-        $fine->forceFill(['arta_due_date' => '2026-12-31'])->saveQuietly();
-
-        // Most urgent first, with where each one is for the follow-up; one still well within its period is left out
-        $list = collect($this->actingAs($this->clerk)->get('/receiving/arta-timeline')->assertOk()->viewData('page')['props']['followUp']);
-        $this->assertSame([$overdue->document_id, $due->document_id], $list->pluck('document_id')->all());
-        $this->assertSame(['overdue', 'due'], $list->pluck('status')->all());
-        $this->assertGreaterThan(0, $list[0]['overdue_days']);
-        $this->assertSame(['Ricardo Tester', 'Bea Tester'], $list->pluck('holder')->all());
-    }
-
     // ── Public tracking (QR code) ────────────────────────────────────────────────────────────────────
 
     public function test_the_public_page_shows_the_same_steps_as_the_app_and_the_applicant_by_initials(): void
